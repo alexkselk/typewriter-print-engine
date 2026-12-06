@@ -1,22 +1,38 @@
 
 import { createHttpServer, HttpServerHandle } from '../server/httpServer';
 import { JobManager } from '../jobs/jobManager';
+import { RuntimeManager } from '../runtime/runtimeManager';
+import { ChromiumRuntime } from '../runtime/components/chromiumRuntime';
 import { PrintPipeline } from './printPipeline';
 
 export interface EngineOptions {
     host?: string;
     port?: number;
+    runtimePath?: string;
 }
 
 export class PrintEngine {
     private httpServer: HttpServerHandle | undefined;
 
     private readonly jobManager = new JobManager();
-    private readonly pipeline = new PrintPipeline(
-        this.jobManager
-    );
+    readonly runtimeManager: RuntimeManager;
+    private readonly pipeline: PrintPipeline;
 
-    constructor(private readonly options: EngineOptions = {}) {}
+    constructor(private readonly options: EngineOptions = {}) {
+        if (!options.runtimePath) {
+            throw new Error(
+                'Runtime path must be provided when creating PrintEngine.'
+            );
+        }
+
+        this.runtimeManager = new RuntimeManager(options.runtimePath);
+
+        this.runtimeManager.register(new ChromiumRuntime());
+
+        this.pipeline = new PrintPipeline(
+            this.jobManager
+        );
+    }
 
     async start(): Promise<{ host: string; port: number }> {
         if (this.httpServer) {

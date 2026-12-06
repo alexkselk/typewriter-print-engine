@@ -1,4 +1,5 @@
 
+import * as path from 'path';
 import { PrintEngine } from './core/engine';
 
 async function main(): Promise<void> {
@@ -11,9 +12,14 @@ async function main(): Promise<void> {
         );
     }
 
+    const runtimePath = process.env.TYPEWRITER_RUNTIME_PATH
+        ? path.resolve(process.env.TYPEWRITER_RUNTIME_PATH)
+        : path.resolve(process.cwd(), '.dev-runtime', 'runtime');
+
     const engine = new PrintEngine({
         host: '127.0.0.1',
-        port
+        port,
+        runtimePath
     });
 
     const address = await engine.start();

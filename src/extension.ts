@@ -28,7 +28,7 @@ class EngineController {
 
     constructor(
         private readonly extensionPath: string,
-        private readonly browserStoragePath: string,
+        private readonly runtimePath: string,
         private readonly output: vscode.OutputChannel
     ) {}
 
@@ -57,6 +57,9 @@ class EngineController {
             );
 
             this.output.appendLine('Starting TypeWriter Print Engine...');
+            this.output.appendLine(
+                `Runtime directory: ${this.runtimePath}`
+            );
 
             const child = spawn(process.execPath, [enginePath], {
                 cwd: this.extensionPath,
@@ -65,8 +68,7 @@ class EngineController {
                     ...process.env,
                     ELECTRON_RUN_AS_NODE: '1',
                     TYPEWRITER_PRINT_PORT: '0',
-                    PLAYWRIGHT_BROWSERS_PATH: this.browserStoragePath,
-                    PLAYWRIGHT_SKIP_BROWSER_GC: '1'
+                    TYPEWRITER_RUNTIME_PATH: this.runtimePath
                 },
                 stdio: ['ignore', 'pipe', 'pipe']
             });
@@ -277,18 +279,18 @@ let engine: EngineController | undefined;
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('TypeWriter Print');
 
-    const browserStoragePath =
+    const runtimePath =
         context.extensionMode === vscode.ExtensionMode.Development
             ? path.join(
                 context.extensionPath,
                 '.dev-runtime',
-                'playwright-browsers'
+                'runtime'
             )
             : context.globalStorageUri.fsPath;
 
     engine = new EngineController(
         context.extensionPath,
-        browserStoragePath,
+        runtimePath,
         output
     );
 
