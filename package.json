@@ -1,64 +1,36 @@
+
 {
   "name": "typewriter-print",
   "displayName": "TypeWriter Print",
-  "description": "Printing for VS code",
+  "description": "Native printing for VS Code",
   "version": "0.0.1",
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.100.0"
   },
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
-  "main": "./dist/extension.js",
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onCommand:typewriter-print.print"
+  ],
   "contributes": {
     "commands": [
       {
-        "command": "typewriter-print.printText",
-        "title": "TypeWriter: Print Text"
+        "command": "typewriter-print.print",
+        "title": "TypeWriter: Print"
       }
-    ],
-    "menus": {
-      "editor/title": [
-        {
-          "command": "typewriter-print.printText",
-          "when": "editorTextFocus",
-          "group": "navigation",
-          "icon": "$(printer)"
-        }
-      ]
-    }
+    ]
   },
   "scripts": {
-    "vscode:prepublish": "npm run package",
-    "compile": "npm run check-types && npm run lint && node esbuild.js",
-    "watch": "npm-run-all -p watch:*",
-    "watch:esbuild": "node esbuild.js --watch",
-    "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "package": "npm run check-types && npm run lint && node esbuild.js --production",
-    "compile-tests": "tsc -p . --outDir out",
-    "watch-tests": "tsc -p . -w --outDir out",
-    "pretest": "npm run compile-tests && npm run compile && npm run lint",
-    "check-types": "tsc --noEmit",
-    "lint": "eslint src",
-    "test": "vscode-test"
+    "compile": "tsc -p .",
+    "build:native": "set npm_config_msvs_version=2019&& node-gyp rebuild",
+    "build": "npm run compile && npm run build:native"
   },
   "devDependencies": {
-    "@types/mocha": "^10.0.10",
-    "@types/node": "24.x",
-    "@types/vscode": "^1.146.0",
-    "@vscode/test-cli": "^0.0.15",
-    "@vscode/test-electron": "^3.0.0",
-    "esbuild": "^0.28.1",
-    "eslint": "^10.5.0",
-    "node-api-headers": "^1.9.0",
-    "node-gyp": "^13.1.0",
-    "npm-run-all": "^4.1.5",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.61.1"
-  },
-  "overrides": {
-    "diff": "^8.0.4",
-    "serialize-javascript": "^7.0.6"
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.100.0",
+    "node-gyp": "10.3.1",
+    "typescript": "^5.8.0"
   }
 }

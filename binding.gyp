@@ -1,0 +1,35 @@
+
+{
+  "targets": [
+    {
+      "target_name": "typewriter_print_native",
+      "sources": [
+        "native/windows/addon.cpp"
+      ],
+      "defines": [
+        "NAPI_VERSION=8",
+        "UNICODE",
+        "_UNICODE",
+        "WIN32_LEAN_AND_MEAN"
+      ],
+      "libraries": [
+        "winspool.lib"
+      ],
+      "conditions": [
+        [
+          "OS=='win'",
+          {
+            "msvs_settings": {
+              "VCCLCompilerTool": {
+                "ExceptionHandling": 1,
+                "AdditionalOptions": [
+                  "/std:c++17"
+                ]
+              }
+            }
+          }
+        ]
+      ]
+    }
+  ]
+}
