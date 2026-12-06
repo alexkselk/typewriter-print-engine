@@ -1,3 +1,4 @@
+
 {
     "name": "typewriter-print",
     "displayName": "TypeWriter Print",
@@ -39,7 +40,8 @@
         "vscode:prepublish": "npm run build",
         "start:engine": "node out/engine.js",
         "print:test": "node out/print-file.js",
-        "browser:install": "npm run compile && node out/browser/installBrowser.js"
+        "browser:install": "npm run compile && node out/browser/installBrowser.js",
+        "browser:remove": "npm run compile && node out/browser/removeBrowser.js"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

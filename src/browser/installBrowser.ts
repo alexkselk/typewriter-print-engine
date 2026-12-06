@@ -1,24 +1,28 @@
 
 import * as path from 'path';
 
+import { RuntimeManager } from '../runtime/runtimeManager';
+import { ChromiumRuntime } from '../runtime/components/chromiumRuntime';
+
 async function main(): Promise<void> {
-    const browserPath = path.resolve(
+    const runtimePath = path.resolve(
         process.cwd(),
         '.dev-runtime',
-        'playwright-browsers'
+        'runtime'
     );
 
-    process.env.PLAYWRIGHT_BROWSERS_PATH = browserPath;
+    const runtimeManager = new RuntimeManager(runtimePath);
 
-    const { BrowserManager } = await import('./browserManager');
-    const manager = new BrowserManager();
+    runtimeManager.register(new ChromiumRuntime());
 
     process.stdout.write('Checking Chromium...\n');
 
-    const executablePath = await manager.ensureInstalled();
+    const executablePath = await runtimeManager.ensure('chromium');
 
     process.stdout.write('\nChromium is ready.\n');
-    process.stdout.write(`Status: ${manager.getStatus()}\n`);
+    process.stdout.write(
+        `Status: ${runtimeManager.getStatus('chromium')}\n`
+    );
     process.stdout.write(`Executable: ${executablePath}\n`);
 }
 
