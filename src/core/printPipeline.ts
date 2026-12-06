@@ -35,9 +35,8 @@ export class PrintPipeline {
     private readonly renderedDocuments = new Map<string, RenderedDocument>();
 
     constructor(
-        private readonly jobManager: JobManager,
-        private readonly printAdapter: PrintAdapter
-    ) {}
+        private readonly jobManager: JobManager
+    ) { }
 
     async listPrinters(): Promise<PrinterInfo[]> {
         const response = await this.runWorker({

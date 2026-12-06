@@ -1,3 +1,4 @@
+
 import { PrintEngine } from './core/engine';
 
 async function main(): Promise<void> {

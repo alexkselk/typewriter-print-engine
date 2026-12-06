@@ -1,7 +1,6 @@
 
 import { createHttpServer, HttpServerHandle } from '../server/httpServer';
 import { JobManager } from '../jobs/jobManager';
-import { createPrintAdapter } from '../platform';
 import { PrintPipeline } from './printPipeline';
 
 export interface EngineOptions {
@@ -13,10 +12,8 @@ export class PrintEngine {
     private httpServer: HttpServerHandle | undefined;
 
     private readonly jobManager = new JobManager();
-    private readonly printAdapter = createPrintAdapter();
     private readonly pipeline = new PrintPipeline(
-        this.jobManager,
-        this.printAdapter
+        this.jobManager
     );
 
     constructor(private readonly options: EngineOptions = {}) {}
