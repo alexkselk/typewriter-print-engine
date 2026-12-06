@@ -39,7 +39,7 @@ class EngineController {
         private readonly extensionPath: string,
         private readonly runtimePath: string,
         private readonly output: vscode.OutputChannel
-    ) {}
+    ) { }
 
     async start(): Promise<void> {
         if (this.baseUrl) {
@@ -290,6 +290,7 @@ function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+
 async function installChromium(
     output: vscode.OutputChannel
 ): Promise<void> {
@@ -305,6 +306,8 @@ async function installChromium(
         },
         async progress => {
             let finished = false;
+            let progressArtifact: string | undefined;
+            let reportedPercent = 0;
 
             const installRequest = engine!.request<{
                 status: string;
@@ -334,20 +337,54 @@ async function installChromium(
                         : current.stage;
 
                     if (message !== lastMessage) {
-                        progress.report({ message });
+                        let increment = 0;
+
+                        if (current.percent !== null) {
+                            if (!progressArtifact) {
+                                progressArtifact = current.artifact ?? current.stage;
+                            }
+
+                            // Индикатор VS Code монотонный.
+                            // Считаем прогресс основного загружаемого файла.
+                            if (
+                                (current.artifact ?? current.stage) === progressArtifact &&
+                                current.percent > reportedPercent
+                            ) {
+                                increment = current.percent - reportedPercent;
+                                reportedPercent = current.percent;
+                            }
+                        }
+
+                        progress.report({
+                            message,
+                            ...(increment > 0 ? { increment } : {})
+                        });
+
                         lastMessage = message;
                     }
                 } catch (error) {
                     output.appendLine(
-                        `Chromium progress check: ${getErrorMessage(error)}`
+                        `Chromium progress check: ${error instanceof Error ? error.message : String(error)
+                        }`
                     );
                 }
 
-                await new Promise(resolve => setTimeout(resolve, 250));
+                await new Promise(resolve => setTimeout(resolve, 200));
             }
 
             await installRequest;
-            progress.report({ message: 'Chromium installed' });
+
+            // Завершаем индикатор после проверки и установки зависимостей.
+            if (reportedPercent < 100) {
+                progress.report({
+                    increment: 100 - reportedPercent,
+                    message: 'Chromium installed'
+                });
+            } else {
+                progress.report({
+                    message: 'Chromium installed'
+                });
+            }
         }
     );
 
@@ -355,6 +392,7 @@ async function installChromium(
         'TypeWriter Print: Chromium is installed.'
     );
 }
+
 
 async function removeChromium(): Promise<void> {
     if (!engine) {

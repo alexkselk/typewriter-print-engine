@@ -226,7 +226,8 @@ export class ChromiumRuntime implements RuntimeComponent {
                 }
             );
 
-            let outputBuffer = '';
+            let lineBuffer = '';
+            let parseBuffer = '';
             let currentArtifact = 'Chromium Headless Shell';
 
             const processOutput = (
@@ -235,41 +236,52 @@ export class ChromiumRuntime implements RuntimeComponent {
             ): void => {
                 const value = chunk.toString('utf8');
 
-                // Сохраняем исходный вывод Playwright в Output расширения.
+                // Не теряем исходный вывод Playwright.
                 stream.write(value);
 
-                outputBuffer += value;
+                // Ищем проценты непосредственно в потоке,
+                // не дожидаясь окончания строки.
+                parseBuffer = (parseBuffer + value).slice(-512);
 
-                const lines = outputBuffer.split(/[\r\n]+/);
-                outputBuffer = lines.pop() ?? '';
+                const cleanBuffer = parseBuffer.replace(
+                    /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,
+                    ''
+                );
+
+                const matches = [
+                    ...cleanBuffer.matchAll(/\b(\d{1,3})\s*%/g)
+                ];
+
+                if (matches.length > 0) {
+                    const rawPercent = Number(
+                        matches[matches.length - 1][1]
+                    );
+
+                    this.setProgress(
+                        'Downloading',
+                        Math.max(0, Math.min(100, rawPercent)),
+                        currentArtifact
+                    );
+                }
+
+                // Playwright может обновлять одну строку через \r.
+                lineBuffer += value;
+
+                const lines = lineBuffer.split(/[\r\n]+/);
+                lineBuffer = lines.pop() ?? '';
 
                 for (const line of lines) {
-                    const trimmed = line.trim();
+                    const cleanLine = line.replace(
+                        /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,
+                        ''
+                    ).trim();
 
-                    if (/Downloading\s+/i.test(trimmed)) {
-                        currentArtifact = trimmed.replace(
-                            /^.*?Downloading\s+/i,
-                            ''
-                        );
-                    }
+                    const downloading = cleanLine.match(
+                        /Downloading\s+(.+)/i
+                    );
 
-                    const matches = [...trimmed.matchAll(/(\d{1,3})%/g)];
-
-                    if (matches.length > 0) {
-                        const rawPercent = Number(
-                            matches[matches.length - 1][1]
-                        );
-
-                        const percent = Math.max(
-                            0,
-                            Math.min(100, rawPercent)
-                        );
-
-                        this.setProgress(
-                            'Downloading',
-                            percent,
-                            currentArtifact
-                        );
+                    if (downloading) {
+                        currentArtifact = downloading[1].trim();
                     }
                 }
             };
