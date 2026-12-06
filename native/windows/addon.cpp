@@ -1,15 +1,13 @@
+
 #include <windows.h>
 #include <winspool.h>
-#include <commdlg.h>
 #include <node_api.h>
 
-#include <algorithm>
 #include <climits>
 #include <string>
 #include <vector>
 
 struct PrintResult {
-    bool cancelled = false;
     int pagesPrinted = 0;
 };
 
@@ -19,14 +17,9 @@ static std::string WideToUtf8(const std::wstring& value) {
     }
 
     int length = WideCharToMultiByte(
-        CP_UTF8,
-        0,
-        value.data(),
+        CP_UTF8, 0, value.data(),
         static_cast<int>(value.size()),
-        nullptr,
-        0,
-        nullptr,
-        nullptr
+        nullptr, 0, nullptr, nullptr
     );
 
     if (length <= 0) {
@@ -36,14 +29,9 @@ static std::string WideToUtf8(const std::wstring& value) {
     std::string result(length, '\0');
 
     WideCharToMultiByte(
-        CP_UTF8,
-        0,
-        value.data(),
+        CP_UTF8, 0, value.data(),
         static_cast<int>(value.size()),
-        result.data(),
-        length,
-        nullptr,
-        nullptr
+        result.data(), length, nullptr, nullptr
     );
 
     return result;
@@ -58,28 +46,108 @@ static std::wstring GetWindowsError(DWORD errorCode) {
         errorCode,
         MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
         buffer,
-        static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])),
+        512,
         nullptr
     );
 
     return buffer;
 }
 
-static void FreePrintDialogResources(PRINTDLGW& dialog) {
-    if (dialog.hDC) {
-        DeleteDC(dialog.hDC);
-        dialog.hDC = nullptr;
+static bool GetDefaultPrinterName(
+    std::wstring& printerName,
+    DWORD& errorCode
+) {
+    DWORD size = 0;
+
+    GetDefaultPrinterW(nullptr, &size);
+
+    if (size == 0) {
+        errorCode = GetLastError();
+        return false;
     }
 
-    if (dialog.hDevMode) {
-        GlobalFree(dialog.hDevMode);
-        dialog.hDevMode = nullptr;
+    std::vector<wchar_t> buffer(size);
+
+    if (!GetDefaultPrinterW(buffer.data(), &size)) {
+        errorCode = GetLastError();
+        return false;
     }
 
-    if (dialog.hDevNames) {
-        GlobalFree(dialog.hDevNames);
-        dialog.hDevNames = nullptr;
+    printerName = buffer.data();
+
+    if (printerName.empty()) {
+        errorCode = ERROR_PRINTER_NOT_FOUND;
+        return false;
     }
+
+    return true;
+}
+
+static bool GetStringArgument(
+    napi_env env,
+    napi_value value,
+    std::wstring& result
+) {
+    napi_valuetype type;
+
+    if (napi_typeof(env, value, &type) != napi_ok ||
+        type != napi_string) {
+        return false;
+    }
+
+    size_t length = 0;
+
+    napi_get_value_string_utf16(
+        env, value, nullptr, 0, &length
+    );
+
+    std::vector<char16_t> buffer(length + 1);
+
+    size_t written = 0;
+
+    napi_get_value_string_utf16(
+        env,
+        value,
+        buffer.data(),
+        buffer.size(),
+        &written
+    );
+
+    result.assign(
+        reinterpret_cast<const wchar_t*>(buffer.data()),
+        written
+    );
+
+    return true;
+}
+
+static std::vector<std::wstring> SplitLines(
+    const std::wstring& text
+) {
+    std::vector<std::wstring> lines;
+    std::wstring current;
+
+    for (size_t i = 0; i < text.size(); ++i) {
+        wchar_t ch = text[i];
+
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' &&
+                i + 1 < text.size() &&
+                text[i + 1] == L'\n') {
+                ++i;
+            }
+
+            lines.push_back(current);
+            current.clear();
+        } else if (ch == L'\t') {
+            current += L"    ";
+        } else {
+            current += ch;
+        }
+    }
+
+    lines.push_back(current);
+    return lines;
 }
 
 static std::vector<std::wstring> WrapLine(
@@ -95,8 +163,7 @@ static std::vector<std::wstring> WrapLine(
     size_t offset = 0;
 
     while (offset < line.size()) {
-        const int remaining = static_cast<int>(line.size() - offset);
-
+        int remaining = static_cast<int>(line.size() - offset);
         int fit = 0;
         SIZE extent = {};
 
@@ -130,7 +197,6 @@ static std::vector<std::wstring> WrapLine(
             }
         }
 
-        // Do not split a UTF-16 surrogate pair.
         if (
             offset + fit < line.size() &&
             fit > 0 &&
@@ -145,7 +211,6 @@ static std::vector<std::wstring> WrapLine(
         result.push_back(line.substr(offset, fit));
         offset += fit;
 
-        // Skip spaces at the beginning of a wrapped continuation.
         while (
             offset < line.size() &&
             (line[offset] == L' ' || line[offset] == L'\t')
@@ -157,74 +222,29 @@ static std::vector<std::wstring> WrapLine(
     return result;
 }
 
-static std::vector<std::wstring> SplitLines(
-    const std::wstring& text
-) {
-    std::vector<std::wstring> lines;
-    std::wstring current;
-
-    for (size_t i = 0; i < text.size(); ++i) {
-        const wchar_t ch = text[i];
-
-        if (ch == L'\r' || ch == L'\n') {
-            if (
-                ch == L'\r' &&
-                i + 1 < text.size() &&
-                text[i + 1] == L'\n'
-            ) {
-                ++i;
-            }
-
-            lines.push_back(current);
-            current.clear();
-            continue;
-        }
-
-        if (ch == L'\t') {
-            current += L"    ";
-            continue;
-        }
-
-        current += ch;
-    }
-
-    lines.push_back(current);
-    return lines;
-}
-
 static bool PrintDocument(
     const std::wstring& text,
+    const std::wstring& requestedPrinter,
     PrintResult& result,
     DWORD& errorCode
 ) {
-    PRINTDLGW dialog = {};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = GetActiveWindow();
-    dialog.Flags =
-        PD_RETURNDC |
-        PD_USEDEVMODECOPIESANDCOLLATE |
-        PD_NOPAGENUMS |
-        PD_NOSELECTION;
+    std::wstring printerName = requestedPrinter;
 
-    if (!PrintDlgW(&dialog)) {
-        const DWORD dialogError = CommDlgExtendedError();
-
-        FreePrintDialogResources(dialog);
-
-        if (dialogError == 0) {
-            result.cancelled = true;
-            return true;
+    if (printerName.empty()) {
+        if (!GetDefaultPrinterName(printerName, errorCode)) {
+            return false;
         }
-
-        errorCode = dialogError;
-        return false;
     }
 
-    HDC hdc = dialog.hDC;
+    HDC hdc = CreateDCW(
+        L"WINSPOOL",
+        printerName.c_str(),
+        nullptr,
+        nullptr
+    );
 
     if (!hdc) {
         errorCode = GetLastError();
-        FreePrintDialogResources(dialog);
         return false;
     }
 
@@ -233,35 +253,25 @@ static bool PrintDocument(
     const int printableWidth = GetDeviceCaps(hdc, HORZRES);
     const int printableHeight = GetDeviceCaps(hdc, VERTRES);
 
-    if (
-        dpiX <= 0 ||
-        dpiY <= 0 ||
-        printableWidth <= 0 ||
-        printableHeight <= 0
-    ) {
+    if (dpiX <= 0 || dpiY <= 0 ||
+        printableWidth <= 0 || printableHeight <= 0) {
         errorCode = GetLastError();
-        FreePrintDialogResources(dialog);
+        DeleteDC(hdc);
         return false;
     }
 
     const int marginX = dpiX / 2;
     const int marginY = dpiY / 2;
-
     const int left = marginX;
     const int top = marginY;
-    const int right = printableWidth - marginX;
     const int bottom = printableHeight - marginY;
-    const int textWidth = right - left;
+    const int textWidth = printableWidth - 2 * marginX;
 
     HFONT font = CreateFontW(
         -MulDiv(10, dpiY, 72),
-        0,
-        0,
-        0,
+        0, 0, 0,
         FW_NORMAL,
-        FALSE,
-        FALSE,
-        FALSE,
+        FALSE, FALSE, FALSE,
         DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,
         CLIP_DEFAULT_PRECIS,
@@ -272,7 +282,7 @@ static bool PrintDocument(
 
     if (!font) {
         errorCode = GetLastError();
-        FreePrintDialogResources(dialog);
+        DeleteDC(hdc);
         return false;
     }
 
@@ -282,11 +292,9 @@ static bool PrintDocument(
 
     if (!GetTextMetricsW(hdc, &metrics)) {
         errorCode = GetLastError();
-
         SelectObject(hdc, previousFont);
         DeleteObject(font);
-        FreePrintDialogResources(dialog);
-
+        DeleteDC(hdc);
         return false;
     }
 
@@ -300,20 +308,16 @@ static bool PrintDocument(
     documentInfo.cbSize = sizeof(documentInfo);
     documentInfo.lpszDocName = L"TypeWriter Print";
 
-    const int documentId = StartDocW(hdc, &documentInfo);
-
-    if (documentId <= 0) {
+    if (StartDocW(hdc, &documentInfo) <= 0) {
         errorCode = GetLastError();
-
         SelectObject(hdc, previousFont);
         DeleteObject(font);
-        FreePrintDialogResources(dialog);
-
+        DeleteDC(hdc);
         return false;
     }
 
-    bool pageStarted = false;
     bool success = true;
+    bool pageStarted = false;
     int y = top;
 
     auto startPage = [&]() -> bool {
@@ -325,7 +329,6 @@ static bool PrintDocument(
         pageStarted = true;
         ++result.pagesPrinted;
         y = top;
-
         return true;
     };
 
@@ -347,14 +350,14 @@ static bool PrintDocument(
         success = false;
     }
 
-    const std::vector<std::wstring> logicalLines = SplitLines(text);
+    const auto logicalLines = SplitLines(text);
 
     for (const auto& logicalLine : logicalLines) {
         if (!success) {
             break;
         }
 
-        const std::vector<std::wstring> wrappedLines =
+        const auto wrappedLines =
             WrapLine(hdc, logicalLine, textWidth);
 
         for (const auto& line : wrappedLines) {
@@ -365,18 +368,17 @@ static bool PrintDocument(
                 }
             }
 
-            if (!line.empty()) {
-                if (!TextOutW(
+            if (!line.empty() &&
+                !TextOutW(
                     hdc,
                     left,
                     y,
                     line.c_str(),
                     static_cast<int>(line.size())
                 )) {
-                    errorCode = GetLastError();
-                    success = false;
-                    break;
-                }
+                errorCode = GetLastError();
+                success = false;
+                break;
             }
 
             y += lineHeight;
@@ -387,11 +389,9 @@ static bool PrintDocument(
         success = false;
     }
 
-    if (success) {
-        if (EndDoc(hdc) <= 0) {
-            errorCode = GetLastError();
-            success = false;
-        }
+    if (success && EndDoc(hdc) <= 0) {
+        errorCode = GetLastError();
+        success = false;
     }
 
     if (!success) {
@@ -400,7 +400,7 @@ static bool PrintDocument(
 
     SelectObject(hdc, previousFont);
     DeleteObject(font);
-    FreePrintDialogResources(dialog);
+    DeleteDC(hdc);
 
     return success;
 }
@@ -466,119 +466,54 @@ static napi_value PrintTextCallback(
     napi_env env,
     napi_callback_info info
 ) {
-    size_t argc = 1;
-    napi_value argv[1];
+    size_t argc = 2;
+    napi_value argv[2] = {};
 
     napi_get_cb_info(
-        env,
-        info,
-        &argc,
-        argv,
-        nullptr,
-        nullptr
+        env, info, &argc, argv, nullptr, nullptr
     );
 
     if (argc < 1) {
         napi_throw_type_error(
-            env,
-            nullptr,
+            env, nullptr,
             "printText requires a text argument."
         );
         return nullptr;
     }
 
-    napi_valuetype valueType;
+    std::wstring text;
+    std::wstring printerName;
 
-    napi_typeof(env, argv[0], &valueType);
-
-    if (valueType != napi_string) {
+    if (!GetStringArgument(env, argv[0], text)) {
         napi_throw_type_error(
-            env,
-            nullptr,
-            "printText argument must be a string."
+            env, nullptr,
+            "Document content must be a string."
         );
         return nullptr;
     }
 
-    size_t utf8Length = 0;
-
-    napi_get_value_string_utf8(
-        env,
-        argv[0],
-        nullptr,
-        0,
-        &utf8Length
-    );
-
-    if (utf8Length > static_cast<size_t>(INT_MAX)) {
-        napi_throw_range_error(
-            env,
-            nullptr,
-            "Document is too large."
+    if (argc >= 2 && !GetStringArgument(env, argv[1], printerName)) {
+        napi_throw_type_error(
+            env, nullptr,
+            "Printer name must be a string."
         );
         return nullptr;
-    }
-
-    std::string utf8(utf8Length + 1, '\0');
-
-    size_t written = 0;
-
-    napi_get_value_string_utf8(
-        env,
-        argv[0],
-        utf8.data(),
-        utf8.size(),
-        &written
-    );
-
-    utf8.resize(written);
-
-    const int wideLength = MultiByteToWideChar(
-        CP_UTF8,
-        MB_ERR_INVALID_CHARS,
-        utf8.data(),
-        static_cast<int>(utf8.size()),
-        nullptr,
-        0
-    );
-
-    if (wideLength <= 0 && !utf8.empty()) {
-        napi_throw_error(
-            env,
-            nullptr,
-            "Could not convert document from UTF-8."
-        );
-        return nullptr;
-    }
-
-    std::wstring wide(
-        static_cast<size_t>(wideLength),
-        L'\0'
-    );
-
-    if (wideLength > 0) {
-        MultiByteToWideChar(
-            CP_UTF8,
-            MB_ERR_INVALID_CHARS,
-            utf8.data(),
-            static_cast<int>(utf8.size()),
-            wide.data(),
-            wideLength
-        );
     }
 
     PrintResult printResult;
     DWORD errorCode = 0;
 
-    if (!PrintDocument(wide, printResult, errorCode)) {
-        const std::wstring windowsMessage =
-            GetWindowsError(errorCode);
-
+    if (!PrintDocument(
+        text,
+        printerName,
+        printResult,
+        errorCode
+    )) {
         const std::string message =
             "Windows printing failed. Error " +
             std::to_string(errorCode) +
             ": " +
-            WideToUtf8(windowsMessage);
+            WideToUtf8(GetWindowsError(errorCode));
 
         napi_throw_error(env, nullptr, message.c_str());
         return nullptr;
@@ -589,22 +524,19 @@ static napi_value PrintTextCallback(
 
     napi_value status;
     napi_create_string_utf8(
-        env,
-        printResult.cancelled ? "cancelled" : "printed",
-        NAPI_AUTO_LENGTH,
-        &status
+        env, "printed", NAPI_AUTO_LENGTH, &status
     );
 
     napi_set_named_property(env, result, "status", status);
 
     napi_value pages;
     napi_create_int32(
-        env,
-        printResult.pagesPrinted,
-        &pages
+        env, printResult.pagesPrinted, &pages
     );
 
-    napi_set_named_property(env, result, "pagesPrinted", pages);
+    napi_set_named_property(
+        env, result, "pagesPrinted", pages
+    );
 
     return result;
 }
@@ -622,10 +554,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     );
 
     napi_set_named_property(
-        env,
-        exports,
-        "getPrinters",
-        getPrintersFunction
+        env, exports, "getPrinters", getPrintersFunction
     );
 
     napi_value printTextFunction;
@@ -640,10 +569,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     );
 
     napi_set_named_property(
-        env,
-        exports,
-        "printText",
-        printTextFunction
+        env, exports, "printText", printTextFunction
     );
 
     return exports;

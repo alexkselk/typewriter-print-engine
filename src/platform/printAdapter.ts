@@ -5,6 +5,7 @@ export interface PrinterInfo {
 
 export interface PrintRequest {
     content: string;
+    printerName?: string;
 }
 
 export interface PrintResult {

@@ -8,7 +8,7 @@ export interface NativePrintResult {
 
 interface NativeAddon {
     getPrinters(): string[];
-    printText(content: string): NativePrintResult;
+    printText(content: string, printerName?: string): NativePrintResult;
 }
 
 let nativeAddon: NativeAddon | undefined;
@@ -30,6 +30,9 @@ export function getPrinters(): string[] {
     return getNativeAddon().getPrinters();
 }
 
-export function printText(content: string): NativePrintResult {
-    return getNativeAddon().printText(content);
+export function printText(
+    content: string,
+    printerName?: string
+): NativePrintResult {
+    return getNativeAddon().printText(content, printerName);
 }

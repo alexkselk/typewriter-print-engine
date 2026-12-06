@@ -17,6 +17,6 @@ export class WindowsPrintAdapter implements PrintAdapter {
     }
 
     print(request: PrintRequest): PrintResult {
-        return printText(request.content);
+        return printText(request.content, request.printerName);
     }
 }

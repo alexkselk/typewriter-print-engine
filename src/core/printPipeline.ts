@@ -96,7 +96,8 @@ export class PrintPipeline {
 
         try {
             const result = this.printAdapter.print({
-                content: rendered.content.toString('utf8')
+                content: rendered.content.toString('utf8'),
+                printerName: job.printOptions.printerName
             });
 
             if (result.status === 'cancelled') {
