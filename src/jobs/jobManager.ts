@@ -1,3 +1,4 @@
+
 import { randomUUID } from 'crypto';
 
 export type JobStatus =
@@ -72,6 +73,18 @@ const ALLOWED_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
     failed: []
 };
 
+const SUPPORTED_PAPER_SIZES = [
+    'A3',
+    'A4',
+    'A5',
+    'B4',
+    'B5',
+    'LETTER',
+    'LEGAL',
+    'EXECUTIVE',
+    'TABLOID'
+];
+
 export class JobManager {
     private readonly jobs = new Map<string, JobRecord>();
 
@@ -86,7 +99,7 @@ export class JobManager {
             format: input.document.format,
             rendererId: input.rendererId,
             profileId: input.profileId,
-            printOptions: input.printOptions ?? {},
+            printOptions: { ...input.printOptions },
             createdAt: now,
             updatedAt: now
         };
@@ -179,6 +192,10 @@ export class JobManager {
     }
 
     private validateInput(input: CreateJobInput): void {
+        if (!input || typeof input !== 'object') {
+            throw new Error('Invalid job input.');
+        }
+
         if (!input.document || typeof input.document.content !== 'string') {
             throw new Error('Job document content must be a string.');
         }
@@ -195,14 +212,67 @@ export class JobManager {
             );
         }
 
+        const options = input.printOptions;
+
+        if (options !== undefined && (
+            typeof options !== 'object' || options === null
+        )) {
+            throw new Error('Invalid print options.');
+        }
+
         if (
-            input.printOptions?.copies !== undefined &&
+            options?.printerName !== undefined &&
             (
-                !Number.isInteger(input.printOptions.copies) ||
-                input.printOptions.copies < 1
+                typeof options.printerName !== 'string' ||
+                options.printerName.trim().length === 0
             )
         ) {
-            throw new Error('Copies must be a positive integer.');
+            throw new Error('Printer name must be a non-empty string.');
+        }
+
+        if (
+            options?.copies !== undefined &&
+            (
+                !Number.isInteger(options.copies) ||
+                options.copies < 1 ||
+                options.copies > 32767
+            )
+        ) {
+            throw new Error('Copies must be an integer between 1 and 32767.');
+        }
+
+        if (
+            options?.orientation !== undefined &&
+            options.orientation !== 'portrait' &&
+            options.orientation !== 'landscape'
+        ) {
+            throw new Error('Unsupported page orientation.');
+        }
+
+        if (
+            options?.paperSize !== undefined &&
+            !SUPPORTED_PAPER_SIZES.includes(
+                options.paperSize.toUpperCase()
+            )
+        ) {
+            throw new Error(
+                `Unsupported paper size: ${options.paperSize}`
+            );
+        }
+
+        if (
+            options?.colorMode !== undefined &&
+            options.colorMode !== 'color' &&
+            options.colorMode !== 'monochrome'
+        ) {
+            throw new Error('Unsupported color mode.');
+        }
+
+        if (
+            options?.pageRange !== undefined &&
+            typeof options.pageRange !== 'string'
+        ) {
+            throw new Error('Page range must be a string.');
         }
     }
 

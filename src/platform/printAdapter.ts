@@ -6,6 +6,10 @@ export interface PrinterInfo {
 export interface PrintRequest {
     content: string;
     printerName?: string;
+    copies?: number;
+    orientation?: 'portrait' | 'landscape';
+    paperSize?: string;
+    colorMode?: 'color' | 'monochrome';
 }
 
 export interface PrintResult {

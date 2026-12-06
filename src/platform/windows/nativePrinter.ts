@@ -34,5 +34,10 @@ export function printText(
     content: string,
     printerName?: string
 ): NativePrintResult {
-    return getNativeAddon().printText(content, printerName);
-}
+    const addon = getNativeAddon();
+
+    if (printerName && printerName.trim().length > 0) {
+        return addon.printText(content, printerName);
+    }
+
+    return addon.printText(content)

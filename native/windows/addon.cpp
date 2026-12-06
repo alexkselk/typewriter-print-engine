@@ -4,11 +4,26 @@
 #include <node_api.h>
 
 #include <climits>
+#include <cmath>
 #include <string>
 #include <vector>
 
 struct PrintResult {
     int pagesPrinted = 0;
+};
+
+struct PrintOptions {
+    std::wstring printerName;
+    int copies = 1;
+
+    bool hasOrientation = false;
+    std::wstring orientation;
+
+    bool hasPaperSize = false;
+    std::wstring paperSize;
+
+    bool hasColorMode = false;
+    std::wstring colorMode;
 };
 
 static std::string WideToUtf8(const std::wstring& value) {
@@ -121,6 +136,356 @@ static bool GetStringArgument(
     return true;
 }
 
+static bool GetOptionalStringProperty(
+    napi_env env,
+    napi_value object,
+    const char* propertyName,
+    std::wstring& result,
+    bool& present
+) {
+    napi_value value;
+
+    if (napi_get_named_property(
+        env, object, propertyName, &value
+    ) != napi_ok) {
+        return false;
+    }
+
+    napi_valuetype type;
+
+    if (napi_typeof(env, value, &type) != napi_ok) {
+        return false;
+    }
+
+    if (type == napi_undefined) {
+        present = false;
+        return true;
+    }
+
+    present = true;
+    return GetStringArgument(env, value, result);
+}
+
+static bool GetOptionalIntProperty(
+    napi_env env,
+    napi_value object,
+    const char* propertyName,
+    int& result,
+    bool& present
+) {
+    napi_value value;
+
+    if (napi_get_named_property(
+        env, object, propertyName, &value
+    ) != napi_ok) {
+        return false;
+    }
+
+    napi_valuetype type;
+
+    if (napi_typeof(env, value, &type) != napi_ok) {
+        return false;
+    }
+
+    if (type == napi_undefined) {
+        present = false;
+        return true;
+    }
+
+    if (type != napi_number) {
+        return false;
+    }
+
+    double number = 0;
+
+    if (napi_get_value_double(env, value, &number) != napi_ok) {
+        return false;
+    }
+
+    if (!std::isfinite(number) ||
+        std::floor(number) != number ||
+        number < 1 ||
+        number > SHRT_MAX) {
+        return false;
+    }
+
+    result = static_cast<int>(number);
+    present = true;
+    return true;
+}
+
+static bool ParsePrintOptions(
+    napi_env env,
+    napi_value value,
+    PrintOptions& options
+) {
+    napi_valuetype type;
+
+    if (napi_typeof(env, value, &type) != napi_ok) {
+        return false;
+    }
+
+    if (type == napi_undefined) {
+        return true;
+    }
+
+    if (type != napi_object) {
+        return false;
+    }
+
+    bool present = false;
+
+    if (!GetOptionalStringProperty(
+        env, value, "printerName",
+        options.printerName, present
+    )) {
+        return false;
+    }
+
+    if (!GetOptionalIntProperty(
+        env, value, "copies",
+        options.copies, present
+    )) {
+        return false;
+    }
+
+    if (!GetOptionalStringProperty(
+        env, value, "orientation",
+        options.orientation, options.hasOrientation
+    )) {
+        return false;
+    }
+
+    if (!GetOptionalStringProperty(
+        env, value, "paperSize",
+        options.paperSize, options.hasPaperSize
+    )) {
+        return false;
+    }
+
+    if (!GetOptionalStringProperty(
+        env, value, "colorMode",
+        options.colorMode, options.hasColorMode
+    )) {
+        return false;
+    }
+
+    return true;
+}
+
+static std::wstring ToUpper(std::wstring value) {
+    for (auto& ch : value) {
+        ch = static_cast<wchar_t>(towupper(ch));
+    }
+
+    return value;
+}
+
+static bool GetPaperSizeCode(
+    const std::wstring& name,
+    short& paperSize
+) {
+    const std::wstring value = ToUpper(name);
+
+    if (value == L"A3") {
+        paperSize = DMPAPER_A3;
+    } else if (value == L"A4") {
+        paperSize = DMPAPER_A4;
+    } else if (value == L"A5") {
+        paperSize = DMPAPER_A5;
+    } else if (value == L"B4") {
+        paperSize = DMPAPER_B4;
+    } else if (value == L"B5") {
+        paperSize = DMPAPER_B5;
+    } else if (value == L"LETTER") {
+        paperSize = DMPAPER_LETTER;
+    } else if (value == L"LEGAL") {
+        paperSize = DMPAPER_LEGAL;
+    } else if (value == L"EXECUTIVE") {
+        paperSize = DMPAPER_EXECUTIVE;
+    } else if (value == L"TABLOID") {
+        paperSize = DMPAPER_TABLOID;
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
+static HDC CreateConfiguredPrinterDC(
+    const PrintOptions& options,
+    DWORD& errorCode
+) {
+    std::wstring printerName = options.printerName;
+
+    if (printerName.empty()) {
+        if (!GetDefaultPrinterName(printerName, errorCode)) {
+            return nullptr;
+        }
+    }
+
+    if (options.copies < 1 || options.copies > SHRT_MAX) {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return nullptr;
+    }
+
+    short paperSizeCode = 0;
+
+    if (options.hasPaperSize &&
+        !GetPaperSizeCode(options.paperSize, paperSizeCode)) {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return nullptr;
+    }
+
+    if (options.hasOrientation &&
+        options.orientation != L"portrait" &&
+        options.orientation != L"landscape") {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return nullptr;
+    }
+
+    if (options.hasColorMode &&
+        options.colorMode != L"color" &&
+        options.colorMode != L"monochrome") {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return nullptr;
+    }
+
+    HANDLE printerHandle = nullptr;
+
+    if (!OpenPrinterW(
+        printerName.data(),
+        &printerHandle,
+        nullptr
+    )) {
+        errorCode = GetLastError();
+        return nullptr;
+    }
+
+    LONG devModeSize = DocumentPropertiesW(
+        nullptr,
+        printerHandle,
+        printerName.data(),
+        nullptr,
+        nullptr,
+        0
+    );
+
+    if (devModeSize <= 0) {
+        errorCode = GetLastError();
+        ClosePrinter(printerHandle);
+        return nullptr;
+    }
+
+    std::vector<BYTE> defaultBuffer(
+        static_cast<size_t>(devModeSize)
+    );
+
+    std::vector<BYTE> configuredBuffer(
+        static_cast<size_t>(devModeSize)
+    );
+
+    auto defaultMode =
+        reinterpret_cast<DEVMODEW*>(defaultBuffer.data());
+
+    auto configuredMode =
+        reinterpret_cast<DEVMODEW*>(configuredBuffer.data());
+
+    LONG defaultResult = DocumentPropertiesW(
+        nullptr,
+        printerHandle,
+        printerName.data(),
+        defaultMode,
+        nullptr,
+        DM_OUT_BUFFER
+    );
+
+    if (defaultResult != IDOK) {
+        errorCode = ERROR_INVALID_DATA;
+        ClosePrinter(printerHandle);
+        return nullptr;
+    }
+
+    if (options.copies > 1) {
+        defaultMode->dmFields |= DM_COPIES;
+        defaultMode->dmCopies = static_cast<short>(options.copies);
+    }
+
+    if (options.hasOrientation) {
+        defaultMode->dmFields |= DM_ORIENTATION;
+        defaultMode->dmOrientation =
+            options.orientation == L"landscape"
+                ? DMORIENT_LANDSCAPE
+                : DMORIENT_PORTRAIT;
+    }
+
+    if (options.hasPaperSize) {
+        defaultMode->dmFields |= DM_PAPERSIZE;
+        defaultMode->dmPaperSize = paperSizeCode;
+    }
+
+    if (options.hasColorMode) {
+        defaultMode->dmFields |= DM_COLOR;
+        defaultMode->dmColor =
+            options.colorMode == L"color"
+                ? DMCOLOR_COLOR
+                : DMCOLOR_MONOCHROME;
+    }
+
+    LONG validationResult = DocumentPropertiesW(
+        nullptr,
+        printerHandle,
+        printerName.data(),
+        configuredMode,
+        defaultMode,
+        DM_IN_BUFFER | DM_OUT_BUFFER
+    );
+
+    if (validationResult != IDOK) {
+        errorCode = ERROR_INVALID_DATA;
+        ClosePrinter(printerHandle);
+        return nullptr;
+    }
+
+    if (
+        (options.copies > 1 &&
+            (!(configuredMode->dmFields & DM_COPIES) ||
+             configuredMode->dmCopies != options.copies)) ||
+        (options.hasOrientation &&
+            (!(configuredMode->dmFields & DM_ORIENTATION) ||
+             configuredMode->dmOrientation !=
+                defaultMode->dmOrientation)) ||
+        (options.hasPaperSize &&
+            (!(configuredMode->dmFields & DM_PAPERSIZE) ||
+             configuredMode->dmPaperSize != paperSizeCode)) ||
+        (options.hasColorMode &&
+            (!(configuredMode->dmFields & DM_COLOR) ||
+             configuredMode->dmColor != defaultMode->dmColor))
+    ) {
+        errorCode = ERROR_NOT_SUPPORTED;
+        ClosePrinter(printerHandle);
+        return nullptr;
+    }
+
+    HDC hdc = CreateDCW(
+        L"WINSPOOL",
+        printerName.c_str(),
+        nullptr,
+        configuredMode
+    );
+
+    if (!hdc) {
+        errorCode = GetLastError();
+
+        if (errorCode == ERROR_SUCCESS) {
+            errorCode = ERROR_GEN_FAILURE;
+        }
+    }
+
+    ClosePrinter(printerHandle);
+    return hdc;
+}
+
 static std::vector<std::wstring> SplitLines(
     const std::wstring& text
 ) {
@@ -224,27 +589,13 @@ static std::vector<std::wstring> WrapLine(
 
 static bool PrintDocument(
     const std::wstring& text,
-    const std::wstring& requestedPrinter,
+    const PrintOptions& options,
     PrintResult& result,
     DWORD& errorCode
 ) {
-    std::wstring printerName = requestedPrinter;
-
-    if (printerName.empty()) {
-        if (!GetDefaultPrinterName(printerName, errorCode)) {
-            return false;
-        }
-    }
-
-    HDC hdc = CreateDCW(
-        L"WINSPOOL",
-        printerName.c_str(),
-        nullptr,
-        nullptr
-    );
+    HDC hdc = CreateConfiguredPrinterDC(options, errorCode);
 
     if (!hdc) {
-        errorCode = GetLastError();
         return false;
     }
 
@@ -396,6 +747,8 @@ static bool PrintDocument(
 
     if (!success) {
         AbortDoc(hdc);
+    } else {
+        result.pagesPrinted *= options.copies;
     }
 
     SelectObject(hdc, previousFont);
@@ -482,7 +835,6 @@ static napi_value PrintTextCallback(
     }
 
     std::wstring text;
-    std::wstring printerName;
 
     if (!GetStringArgument(env, argv[0], text)) {
         napi_throw_type_error(
@@ -492,10 +844,13 @@ static napi_value PrintTextCallback(
         return nullptr;
     }
 
-    if (argc >= 2 && !GetStringArgument(env, argv[1], printerName)) {
+    PrintOptions options;
+
+    if (argc >= 2 &&
+        !ParsePrintOptions(env, argv[1], options)) {
         napi_throw_type_error(
             env, nullptr,
-            "Printer name must be a string."
+            "Invalid print options."
         );
         return nullptr;
     }
@@ -505,7 +860,7 @@ static napi_value PrintTextCallback(
 
     if (!PrintDocument(
         text,
-        printerName,
+        options,
         printResult,
         errorCode
     )) {

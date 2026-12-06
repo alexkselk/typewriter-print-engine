@@ -1,3 +1,4 @@
+
 {
     "name": "typewriter-print",
     "displayName": "TypeWriter Print",
@@ -25,7 +26,8 @@
         "compile": "tsc -p .",
         "build:native": "cross-env npm_config_msvs_version=2019 npm_config_enable_thin_lto=false npm_config_enable_lto=false npm_config_enable_pgo_use=false npm_config_enable_pgo_generate=false node-gyp rebuild",
         "build": "npm run compile && npm run build:native",
-        "start:engine": "node out/engine.js"
+        "start:engine": "node out/engine.js",
+        "print:test": "node out/print-file.js"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

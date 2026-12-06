@@ -86,6 +86,12 @@ export class PrintPipeline {
             );
         }
 
+        if (job.printOptions.pageRange) {
+            throw new Error(
+                'Page range is not supported by the current Windows text backend.'
+            );
+        }
+
         const rendered = this.renderedDocuments.get(jobId);
 
         if (!rendered) {
@@ -97,7 +103,11 @@ export class PrintPipeline {
         try {
             const result = this.printAdapter.print({
                 content: rendered.content.toString('utf8'),
-                printerName: job.printOptions.printerName
+                printerName: job.printOptions.printerName,
+                copies: job.printOptions.copies,
+                orientation: job.printOptions.orientation,
+                paperSize: job.printOptions.paperSize,
+                colorMode: job.printOptions.colorMode
             });
 
             if (result.status === 'cancelled') {
