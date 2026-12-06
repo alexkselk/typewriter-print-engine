@@ -1,0 +1,13 @@
+
+.vscode/**
+.git/**
+src/**
+native/**
+doc/**
+build/**
+node_modules/**
+*.txt
+
+!out/**
+!build/Release/**
+!build/Release/typewriter_print_native.node

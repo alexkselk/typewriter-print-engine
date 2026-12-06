@@ -1,7 +1,7 @@
-
 {
     "name": "typewriter-print",
     "displayName": "TypeWriter Print",
+    "publisher": "alexkselk",
     "description": "Native printing for VS Code",
     "version": "0.0.1",
     "engines": {
@@ -12,20 +12,31 @@
     ],
     "main": "./out/extension.js",
     "activationEvents": [
+        "onStartupFinished",
         "onCommand:typewriter-print.print"
     ],
     "contributes": {
         "commands": [
             {
                 "command": "typewriter-print.print",
-                "title": "TypeWriter: Print"
+                "title": "Print",
+                "icon": "resources/printer.svg"
             }
-        ]
+        ],
+        "menus": {
+            "editor/title": [
+                {
+                    "command": "typewriter-print.print",
+                    "group": "navigation"
+                }
+            ]
+        }
     },
     "scripts": {
         "compile": "tsc -p .",
         "build:native": "cross-env npm_config_msvs_version=2019 npm_config_enable_thin_lto=false npm_config_enable_lto=false npm_config_enable_pgo_use=false npm_config_enable_pgo_generate=false node-gyp rebuild",
         "build": "npm run compile && npm run build:native",
+        "vscode:prepublish": "npm run build",
         "start:engine": "node out/engine.js",
         "print:test": "node out/print-file.js"
     },

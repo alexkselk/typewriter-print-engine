@@ -1,15 +1,408 @@
 
 import * as vscode from 'vscode';
+import * as http from 'http';
+import * as path from 'path';
+import { spawn, ChildProcess } from 'child_process';
 
-export function activate(context: vscode.ExtensionContext) {
-    const command = vscode.commands.registerCommand(
+interface PrintJob {
+    id: string;
+    status: string;
+    error?: {
+        code: string;
+        message: string;
+    };
+}
+
+class EngineController {
+    private child: ChildProcess | undefined;
+    private baseUrl: string | undefined;
+    private startPromise: Promise<void> | undefined;
+    private stopping = false;
+
+    constructor(
+        private readonly extensionPath: string,
+        private readonly output: vscode.OutputChannel
+    ) {}
+
+    async start(): Promise<void> {
+        if (this.baseUrl) {
+            return;
+        }
+
+        if (this.startPromise) {
+            return this.startPromise;
+        }
+
+        this.startPromise = this.launch().finally(() => {
+            this.startPromise = undefined;
+        });
+
+        return this.startPromise;
+    }
+
+    private launch(): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const enginePath = path.join(
+                this.extensionPath,
+                'out',
+                'engine.js'
+            );
+
+            this.output.appendLine('Starting TypeWriter Print Engine...');
+
+            const child = spawn(
+                process.execPath,
+                [enginePath],
+                {
+                    cwd: this.extensionPath,
+                    windowsHide: true,
+                    env: {
+                        ...process.env,
+                        ELECTRON_RUN_AS_NODE: '1',
+                        TYPEWRITER_PRINT_PORT: '0'
+                    },
+                    stdio: ['ignore', 'pipe', 'pipe']
+                }
+            );
+
+            this.child = child;
+
+            let settled = false;
+            let stdoutBuffer = '';
+
+            const timeout = setTimeout(() => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+                child.kill();
+
+                reject(
+                    new Error('Engine startup timed out.')
+                );
+            }, 15000);
+
+            const finish = (error?: Error): void => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+                clearTimeout(timeout);
+
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve();
+                }
+            };
+
+            child.stdout?.on('data', (data: Buffer) => {
+                stdoutBuffer += data.toString('utf8');
+
+                const lines = stdoutBuffer.split(/\r?\n/);
+                stdoutBuffer = lines.pop() ?? '';
+
+                for (const line of lines) {
+                    this.output.appendLine(`[Engine] ${line}`);
+
+                    const match = line.match(
+                        /http:\/\/127\.0\.0\.1:(\d+)/
+                    );
+
+                    if (match && !this.baseUrl) {
+                        this.baseUrl = `http://127.0.0.1:${match[1]}`;
+                        finish();
+                    }
+                }
+            });
+
+            child.stderr?.on('data', (data: Buffer) => {
+                this.output.appendLine(
+                    `[Engine error] ${data.toString('utf8').trim()}`
+                );
+            });
+
+            child.once('error', error => {
+                finish(error);
+            });
+
+            child.once('exit', (code, signal) => {
+                if (this.child === child) {
+                    this.child = undefined;
+                    this.baseUrl = undefined;
+                }
+
+                if (!settled) {
+                    finish(
+                        new Error(
+                            `Engine exited during startup. Code: ${code}, signal: ${signal}`
+                        )
+                    );
+                    return;
+                }
+
+                if (!this.stopping) {
+                    this.output.appendLine(
+                        `Engine stopped unexpectedly. Code: ${code}, signal: ${signal}`
+                    );
+                }
+            });
+        });
+    }
+
+    async request<T>(
+        method: string,
+        pathname: string,
+        body?: unknown
+    ): Promise<T> {
+        await this.start();
+
+        if (!this.baseUrl) {
+            throw new Error('Print Engine is not running.');
+        }
+
+        const url = new URL(pathname, this.baseUrl);
+        const payload = body === undefined
+            ? undefined
+            : JSON.stringify(body);
+
+        return new Promise<T>((resolve, reject) => {
+            const req = http.request(
+                {
+                    hostname: url.hostname,
+                    port: Number(url.port),
+                    path: url.pathname,
+                    method,
+                    headers: payload
+                        ? {
+                            'Content-Type': 'application/json',
+                            'Content-Length': Buffer.byteLength(payload)
+                        }
+                        : undefined
+                },
+                response => {
+                    const chunks: Buffer[] = [];
+
+                    response.on('data', chunk => {
+                        chunks.push(Buffer.from(chunk));
+                    });
+
+                    response.on('end', () => {
+                        const text = Buffer.concat(chunks).toString('utf8');
+
+                        let result: unknown;
+
+                        try {
+                            result = JSON.parse(text);
+                        } catch {
+                            reject(
+                                new Error('Invalid response from Print Engine.')
+                            );
+                            return;
+                        }
+
+                        const statusCode = response.statusCode ?? 500;
+
+                        if (statusCode < 200 || statusCode >= 300) {
+                            const error = result as {
+                                error?: string;
+                            };
+
+                            reject(
+                                new Error(
+                                    error.error ?? `HTTP ${statusCode}`
+                                )
+                            );
+                            return;
+                        }
+
+                        resolve(result as T);
+                    });
+                }
+            );
+
+            req.setTimeout(15000, () => {
+                req.destroy(new Error('Print Engine request timed out.'));
+            });
+
+            req.once('error', reject);
+
+            if (payload) {
+                req.write(payload);
+            }
+
+            req.end();
+        });
+    }
+
+    async waitForStatus(
+        jobId: string,
+        expected: string[],
+        timeoutMs: number
+    ): Promise<PrintJob> {
+        const deadline = Date.now() + timeoutMs;
+
+        while (Date.now() < deadline) {
+            const job = await this.request<PrintJob>(
+                'GET',
+                `/api/v1/jobs/${encodeURIComponent(jobId)}`
+            );
+
+            if (expected.includes(job.status)) {
+                return job;
+            }
+
+            if (job.status === 'failed') {
+                throw new Error(
+                    job.error?.message ?? 'Print job failed.'
+                );
+            }
+
+            if (job.status === 'cancelled') {
+                return job;
+            }
+
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+
+        throw new Error('Print job timed out.');
+    }
+
+    async stop(): Promise<void> {
+        this.stopping = true;
+        this.baseUrl = undefined;
+
+        const child = this.child;
+        this.child = undefined;
+
+        if (child && child.exitCode === null) {
+            child.kill();
+        }
+    }
+}
+
+let engine: EngineController | undefined;
+
+export function activate(context: vscode.ExtensionContext): void {
+    const output = vscode.window.createOutputChannel(
+        'TypeWriter Print'
+    );
+
+    engine = new EngineController(
+        context.extensionPath,
+        output
+    );
+
+    context.subscriptions.push(output);
+
+    const printCommand = vscode.commands.registerCommand(
         'typewriter-print.print',
-        () => {
-            vscode.window.showInformationMessage('TypeWriter Print is running.');
+        async () => {
+            const editor = vscode.window.activeTextEditor;
+
+            if (!editor) {
+                vscode.window.showWarningMessage(
+                    'Open a document before printing.'
+                );
+                return;
+            }
+
+            const content = editor.document.getText();
+
+            if (!content.trim()) {
+                vscode.window.showWarningMessage(
+                    'The document is empty.'
+                );
+                return;
+            }
+
+            try {
+                await vscode.window.withProgress(
+                    {
+                        location: vscode.ProgressLocation.Notification,
+                        title: 'TypeWriter Print',
+                        cancellable: false
+                    },
+                    async () => {
+                        const created = await engine!.request<PrintJob>(
+                            'POST',
+                            '/api/v1/jobs',
+                            {
+                                document: {
+                                    content,
+                                    format: 'text'
+                                }
+                            }
+                        );
+
+                        const ready = await engine!.waitForStatus(
+                            created.id,
+                            ['ready'],
+                            30000
+                        );
+
+                        if (ready.status !== 'ready') {
+                            throw new Error(
+                                `Document is not ready: ${ready.status}`
+                            );
+                        }
+
+                        await engine!.request<PrintJob>(
+                            'POST',
+                            `/api/v1/jobs/${encodeURIComponent(created.id)}/print`,
+                            {}
+                        );
+
+                        const result = await engine!.waitForStatus(
+                            created.id,
+                            ['completed', 'cancelled'],
+                            120000
+                        );
+
+                        if (result.status === 'cancelled') {
+                            vscode.window.showWarningMessage(
+                                'Printing was cancelled.'
+                            );
+                            return;
+                        }
+
+                        vscode.window.showInformationMessage(
+                            'TypeWriter Print: document sent to printer.'
+                        );
+                    }
+                );
+            } catch (error) {
+                const message = error instanceof Error
+                    ? error.message
+                    : String(error);
+
+                output.appendLine(`Print failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
         }
     );
 
-    context.subscriptions.push(command);
+    context.subscriptions.push(printCommand);
+
+    void engine.start().catch(error => {
+        const message = error instanceof Error
+            ? error.message
+            : String(error);
+
+        output.appendLine(`Engine startup failed: ${message}`);
+
+        vscode.window.showErrorMessage(
+            `TypeWriter Print Engine could not start: ${message}`
+        );
+    });
 }
 
-export function deactivate() {}
+export async function deactivate(): Promise<void> {
+    await engine?.stop();
+    engine = undefined;
+}
