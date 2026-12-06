@@ -89,11 +89,9 @@ export class ChromiumRuntime implements RuntimeComponent {
 
             reportProgress({
                 stage: `Removing ${directory}`,
-                percent: directories.length > 0
-                    ? Math.round(
-                        ((index + 1) / directories.length) * 100
-                    )
-                    : null,
+                percent: Math.round(
+                    ((index + 1) / directories.length) * 100
+                ),
                 artifact: directory
             });
 
@@ -172,6 +170,8 @@ export class ChromiumRuntime implements RuntimeComponent {
     private async downloadBrowser(
         reportProgress: RuntimeProgressReporter
     ): Promise<void> {
+        // Запускаем CLI напрямую. Подмодуль playwright/cli
+        // не экспортируется в Playwright 1.65.2.
         const cliPath = path.resolve(
             process.cwd(),
             'node_modules',
@@ -233,33 +233,39 @@ export class ChromiumRuntime implements RuntimeComponent {
                     return;
                 }
 
-                // Playwright сообщает название артефакта отдельно.
-                const downloading = line.match(
-                    /^Downloading\s+(.+)$/i
+                // Название артефакта может находиться в квадратных скобках:
+                // Downloading 10% [Chrome Headless Shell ...]
+                const artifactMatch = line.match(
+                    /Downloading\s+\d{1,3}%\s*\[([^\]]+)\]/i
                 );
 
-                if (downloading) {
-                    currentArtifact = downloading[1]
-                        .replace(/\s+from\s+https?:\/\/.*$/i, '')
-                        .trim();
+                if (artifactMatch) {
+                    const artifact = artifactMatch[1].trim();
 
-                    lastPercent = -1;
+                    if (artifact !== currentArtifact) {
+                        currentArtifact = artifact;
+                        lastPercent = -1;
+                    }
+                } else {
+                    // Альтернативный формат Playwright:
+                    // Downloading Chromium ... from https://...
+                    const downloadingMatch = line.match(
+                        /Downloading\s+(.+?)(?:\s+from\s+https?:\/\/.*)?$/i
+                    );
 
-                    reportProgress({
-                        status: 'downloading',
-                        stage: 'Downloading',
-                        percent: 0,
-                        artifact: currentArtifact
-                    });
+                    if (downloadingMatch) {
+                        const artifact = downloadingMatch[1].trim();
 
-                    return;
+                        if (artifact !== currentArtifact) {
+                            currentArtifact = artifact;
+                            lastPercent = -1;
+                        }
+                    }
                 }
 
-                // Формат Playwright 1.65.2 в режиме stdout pipe:
-                // |■■■■■■                    |  20% of 115.1 MiB
-                const percentMatch = line.match(
-                    /(\d{1,3})\s*%\s*(?:of\b|$)/
-                );
+                // Процент может быть как в отдельной строке,
+                // так и внутри строки с названием артефакта.
+                const percentMatch = line.match(/\b(\d{1,3})\s*%/);
 
                 if (percentMatch) {
                     const percent = Math.max(
@@ -277,17 +283,15 @@ export class ChromiumRuntime implements RuntimeComponent {
                             artifact: currentArtifact
                         });
                     }
-
-                    return;
                 }
 
-                // Playwright выводит это после распаковки архива.
-                const downloaded = line.match(
+                const downloadedMatch = line.match(
                     /^(.+?) downloaded to /i
                 );
 
-                if (downloaded) {
-                    currentArtifact = downloaded[1].trim();
+                if (downloadedMatch) {
+                    currentArtifact = downloadedMatch[1].trim();
+                    lastPercent = 100;
 
                     reportProgress({
                         status: 'downloading',
@@ -306,19 +310,23 @@ export class ChromiumRuntime implements RuntimeComponent {
             ): void => {
                 const value = chunk.toString('utf8');
 
-                // Сохраняем исходный вывод в консоли.
+                // Оставляем исходный вывод Playwright в консоли.
                 stream.write(value);
 
-                // Каждый поток имеет собственный буфер.
-                let buffer = getBuffer() + value;
-
+                const buffer = getBuffer() + value;
                 const lines = buffer.split(/[\r\n]+/);
-                buffer = lines.pop() ?? '';
+                const remainder = lines.pop() ?? '';
 
-                setBuffer(buffer);
+                setBuffer(remainder);
 
                 for (const line of lines) {
                     processLine(line);
+                }
+
+                // Обрабатываем текущую строку сразу, даже если
+                // Playwright ещё не отправил перевод строки.
+                if (remainder.trim()) {
+                    processLine(remainder);
                 }
             };
 
@@ -349,7 +357,6 @@ export class ChromiumRuntime implements RuntimeComponent {
             });
 
             child.once('exit', (code, signal) => {
-                // Обрабатываем последние незавершённые строки.
                 if (stdoutBuffer.trim()) {
                     processLine(stdoutBuffer);
                 }

@@ -30,6 +30,12 @@ interface RuntimeSnapshot {
     };
 }
 
+interface RuntimeOperationResult {
+    done: true;
+    value?: unknown;
+    error?: unknown;
+}
+
 class EngineController {
     private child: ChildProcess | undefined;
     private baseUrl: string | undefined;
@@ -245,114 +251,6 @@ class EngineController {
         });
     }
 
-    async subscribeRuntime(
-        componentId: string,
-        listener: (snapshot: RuntimeSnapshot) => void
-    ): Promise<() => void> {
-        await this.start();
-
-        if (!this.baseUrl) {
-            throw new Error('Print Engine is not running.');
-        }
-
-        const pathname =
-            `/api/v1/runtime/${encodeURIComponent(componentId)}/events`;
-
-        const url = new URL(pathname, this.baseUrl);
-
-        return new Promise((resolve, reject) => {
-            let settled = false;
-            let buffer = '';
-
-            const req = http.request(
-                {
-                    hostname: url.hostname,
-                    port: Number(url.port),
-                    path: url.pathname,
-                    method: 'GET',
-                    headers: {
-                        Accept: 'text/event-stream'
-                    }
-                },
-                response => {
-                    const statusCode = response.statusCode ?? 500;
-
-                    if (statusCode < 200 || statusCode >= 300) {
-                        response.resume();
-
-                        if (!settled) {
-                            settled = true;
-                            reject(
-                                new Error(
-                                    `Runtime event stream failed: HTTP ${statusCode}`
-                                )
-                            );
-                        }
-
-                        return;
-                    }
-
-                    response.setEncoding('utf8');
-
-                    response.on('data', (chunk: string) => {
-                        buffer += chunk;
-
-                        const events = buffer.split(/\r?\n\r?\n/);
-                        buffer = events.pop() ?? '';
-
-                        for (const event of events) {
-                            const dataLine = event
-                                .split(/\r?\n/)
-                                .find(line => line.startsWith('data:'));
-
-                            if (!dataLine) {
-                                continue;
-                            }
-
-                            try {
-                                const snapshot = JSON.parse(
-                                    dataLine.slice(5).trim()
-                                ) as RuntimeSnapshot;
-
-                                listener(snapshot);
-                            } catch (error) {
-                                this.output.appendLine(
-                                    `Invalid runtime event: ${getErrorMessage(error)}`
-                                );
-                            }
-                        }
-                    });
-
-                    response.once('end', () => {
-                        if (!settled) {
-                            settled = true;
-                            reject(
-                                new Error('Runtime event stream was closed.')
-                            );
-                        }
-                    });
-
-                    if (!settled) {
-                        settled = true;
-
-                        resolve(() => {
-                            req.destroy();
-                        });
-                    }
-                }
-            );
-
-            req.once('error', error => {
-                if (!settled) {
-                    settled = true;
-                    reject(error);
-                }
-            });
-
-            req.end();
-        });
-    }
-
     async waitForStatus(
         jobId: string,
         expected: string[],
@@ -417,42 +315,153 @@ async function runRuntimeOperation(
     const endpoint =
         `/api/v1/runtime/${encodeURIComponent(componentId)}`;
 
-    await vscode.window.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title,
-            cancellable: false
-        },
-        async progress => {
-            let unsubscribe: (() => void) | undefined;
+    // Запускаем операцию отдельно, чтобы параллельно читать прогресс.
+    const operation: Promise<RuntimeOperationResult> =
+        engine.request<unknown>(
+            method,
+            endpoint,
+            undefined,
+            timeoutMs
+        ).then(
+            value => ({
+                done: true as const,
+                value
+            }),
+            error => ({
+                done: true as const,
+                error
+            })
+        );
+
+    let finishNotification: (() => void) | undefined;
+    let currentProgress:
+        vscode.Progress<{ message?: string; increment?: number }> | undefined;
+
+    let currentArtifact = '';
+    let previousPercent = 0;
+
+    const closeNotification = (): void => {
+        finishNotification?.();
+        finishNotification = undefined;
+        currentProgress = undefined;
+    };
+
+    const openNotification = (
+        artifact: string,
+        percent: number | null
+    ): void => {
+        closeNotification();
+
+        currentArtifact = artifact;
+        previousPercent = 0;
+
+        let finish!: () => void;
+
+        const notificationFinished = new Promise<void>(resolve => {
+            finish = resolve;
+        });
+
+        finishNotification = finish;
+
+        void vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title,
+                cancellable: false
+            },
+            progress => {
+                currentProgress = progress;
+
+                const initialPercent = percent ?? 0;
+
+                progress.report({
+                    message: percent !== null
+                        ? `${artifact}: ${percent}%`
+                        : artifact,
+                    increment: initialPercent
+                });
+
+                previousPercent = initialPercent;
+
+                return notificationFinished;
+            }
+        );
+    };
+
+    try {
+        while (true) {
+            const result = await Promise.race([
+                operation,
+                new Promise<null>(resolve => {
+                    setTimeout(() => resolve(null), 250);
+                })
+            ]);
+
+            if (result !== null) {
+                if (result.error !== undefined) {
+                    throw result.error;
+                }
+
+                break;
+            }
 
             try {
-                unsubscribe = await engine!.subscribeRuntime(
-                    componentId,
-                    snapshot => {
-                        const current = snapshot.progress;
-
-                        const message = current.percent !== null
-                            ? `${current.artifact ?? current.stage}: ${current.percent}%`
-                            : current.stage;
-
-                        progress.report({ message });
-                    }
+                const snapshot = await engine.request<RuntimeSnapshot>(
+                    'GET',
+                    endpoint
                 );
 
-                await engine!.request(
-                    method,
-                    endpoint,
-                    undefined,
-                    timeoutMs
-                );
+                const current = snapshot.progress;
+                const artifact = current.artifact || current.stage;
+                const percent = current.percent;
 
-                progress.report({ message: successMessage });
-            } finally {
-                unsubscribe?.();
+                // Новый файл — закрываем старое уведомление
+                // и открываем новое с полосой от нуля.
+                if (artifact !== currentArtifact) {
+                    openNotification(artifact, percent);
+                    continue;
+                }
+
+                if (!currentProgress) {
+                    openNotification(artifact, percent);
+                    continue;
+                }
+
+                if (percent !== null) {
+                    const increment = Math.max(
+                        0,
+                        percent - previousPercent
+                    );
+
+                    previousPercent = percent;
+
+                    currentProgress.report({
+                        message: `${artifact}: ${percent}%`,
+                        increment
+                    });
+                } else {
+                    currentProgress.report({
+                        message: artifact
+                    });
+                }
+            } catch (error) {
+                engine.log(
+                    `Runtime progress polling failed: ${getErrorMessage(error)}`
+                );
             }
         }
-    );
+
+        const finalSnapshot = await engine.request<RuntimeSnapshot>(
+            'GET',
+            endpoint
+        );
+
+        engine.log(
+            `${componentId} operation finished: ${finalSnapshot.status}`
+        );
+    } finally {
+        closeNotification();
+    }
 
     vscode.window.showInformationMessage(successMessage);
 }
