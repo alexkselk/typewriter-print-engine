@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import * as http from 'http';
 import * as path from 'path';
 import { spawn, ChildProcess } from 'child_process';
+import { showPrintDialog } from './ui/printDialog';
 
 interface PrintJob {
     id: string;
@@ -11,6 +12,12 @@ interface PrintJob {
         code: string;
         message: string;
     };
+}
+
+interface PrinterResponse {
+    printers: {
+        name: string;
+    }[];
 }
 
 class EngineController {
@@ -78,9 +85,7 @@ class EngineController {
                 settled = true;
                 child.kill();
 
-                reject(
-                    new Error('Engine startup timed out.')
-                );
+                reject(new Error('Engine startup timed out.'));
             }, 15000);
 
             const finish = (error?: Error): void => {
@@ -319,6 +324,25 @@ export function activate(context: vscode.ExtensionContext): void {
             }
 
             try {
+                const printerResponse = await engine!.request<PrinterResponse>(
+                    'GET',
+                    '/api/v1/printers'
+                );
+
+                const settings = await showPrintDialog({
+                    fileName: path.basename(
+                        editor.document.fileName || 'Untitled'
+                    ),
+                    languageId: editor.document.languageId,
+                    printers: printerResponse.printers.map(
+                        printer => printer.name
+                    )
+                });
+
+                if (!settings) {
+                    return;
+                }
+
                 await vscode.window.withProgress(
                     {
                         location: vscode.ProgressLocation.Notification,
@@ -333,6 +357,14 @@ export function activate(context: vscode.ExtensionContext): void {
                                 document: {
                                     content,
                                     format: 'text'
+                                },
+                                rendererId: settings.rendererId,
+                                printOptions: {
+                                    printerName: settings.printerName,
+                                    copies: settings.copies,
+                                    paperSize: settings.paperSize,
+                                    orientation: settings.orientation,
+                                    colorMode: settings.colorMode
                                 }
                             }
                         );
