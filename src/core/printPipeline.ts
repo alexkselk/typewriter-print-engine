@@ -1,13 +1,24 @@
 
+import * as path from 'path';
+import { Worker } from 'worker_threads';
+
 import { JobManager, PrintJob } from '../jobs/jobManager';
 import {
     PrintAdapter,
+    PrintRequest,
+    PrintResult,
     PrinterInfo
 } from '../platform/printAdapter';
 import {
     PlainTextRenderer,
     RenderedDocument
 } from '../renderers/plainTextRenderer';
+
+interface WorkerResponse {
+    success: boolean;
+    result?: PrintResult;
+    error?: string;
+}
 
 export class PrintPipeline {
     private readonly renderer = new PlainTextRenderer();
@@ -73,7 +84,7 @@ export class PrintPipeline {
         }
     }
 
-    async print(jobId: string): Promise<PrintJob> {
+    startPrint(jobId: string): PrintJob {
         const job = this.jobManager.get(jobId);
 
         if (!job) {
@@ -98,31 +109,111 @@ export class PrintPipeline {
             throw new Error('Rendered document not found.');
         }
 
-        this.jobManager.transition(jobId, 'printing');
+        const request: PrintRequest = {
+            content: rendered.content.toString('utf8'),
+            printerName: job.printOptions.printerName,
+            copies: job.printOptions.copies,
+            orientation: job.printOptions.orientation,
+            paperSize: job.printOptions.paperSize,
+            colorMode: job.printOptions.colorMode
+        };
 
+        const printingJob = this.jobManager.transition(
+            jobId,
+            'printing'
+        );
+
+        void this.executePrint(jobId, request);
+
+        return printingJob;
+    }
+
+    private async executePrint(
+        jobId: string,
+        request: PrintRequest
+    ): Promise<void> {
         try {
-            const result = this.printAdapter.print({
-                content: rendered.content.toString('utf8'),
-                printerName: job.printOptions.printerName,
-                copies: job.printOptions.copies,
-                orientation: job.printOptions.orientation,
-                paperSize: job.printOptions.paperSize,
-                colorMode: job.printOptions.colorMode
-            });
+            const result = await this.runPrintWorker(request);
+            const currentJob = this.jobManager.get(jobId);
 
-            if (result.status === 'cancelled') {
-                return this.jobManager.transition(jobId, 'cancelled');
+            if (!currentJob || currentJob.status !== 'printing') {
+                return;
             }
 
-            return this.jobManager.transition(jobId, 'completed');
+            if (result.status === 'cancelled') {
+                this.jobManager.transition(jobId, 'cancelled');
+                return;
+            }
+
+            this.jobManager.transition(jobId, 'completed');
         } catch (error) {
-            return this.jobManager.transition(jobId, 'failed', {
+            const currentJob = this.jobManager.get(jobId);
+
+            if (!currentJob || currentJob.status !== 'printing') {
+                return;
+            }
+
+            this.jobManager.transition(jobId, 'failed', {
                 code: 'PRINT_FAILED',
                 message: error instanceof Error
                     ? error.message
                     : 'Unknown printing error.'
             });
         }
+    }
+
+    private runPrintWorker(
+        request: PrintRequest
+    ): Promise<PrintResult> {
+        return new Promise((resolve, reject) => {
+            const worker = new Worker(
+                path.resolve(__dirname, 'printWorker.js'),
+                {
+                    workerData: { request }
+                }
+            );
+
+            let settled = false;
+
+            worker.once('message', (message: WorkerResponse) => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                if (message.success && message.result) {
+                    resolve(message.result);
+                } else {
+                    reject(
+                        new Error(message.error ?? 'Printing failed.')
+                    );
+                }
+            });
+
+            worker.once('error', error => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+                reject(error);
+            });
+
+            worker.once('exit', code => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                reject(
+                    new Error(
+                        `Print worker exited without a result. Exit code: ${code}`
+                    )
+                );
+            });
+        });
     }
 
     getRenderedDocument(jobId: string): RenderedDocument | undefined {

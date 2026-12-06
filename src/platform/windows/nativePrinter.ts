@@ -1,6 +1,14 @@
 
 import * as path from 'path';
 
+export interface NativePrintOptions {
+    printerName?: string;
+    copies?: number;
+    orientation?: 'portrait' | 'landscape';
+    paperSize?: string;
+    colorMode?: 'color' | 'monochrome';
+}
+
 export interface NativePrintResult {
     status: 'printed' | 'cancelled';
     pagesPrinted: number;
@@ -8,7 +16,10 @@ export interface NativePrintResult {
 
 interface NativeAddon {
     getPrinters(): string[];
-    printText(content: string, printerName?: string): NativePrintResult;
+    printText(
+        content: string,
+        options?: NativePrintOptions
+    ): NativePrintResult;
 }
 
 let nativeAddon: NativeAddon | undefined;
@@ -32,12 +43,13 @@ export function getPrinters(): string[] {
 
 export function printText(
     content: string,
-    printerName?: string
+    options?: NativePrintOptions
 ): NativePrintResult {
     const addon = getNativeAddon();
 
-    if (printerName && printerName.trim().length > 0) {
-        return addon.printText(content, printerName);
+    if (!options) {
+        return addon.printText(content);
     }
 
-    return addon.printText(content)
+    return addon.printText(content, options);
+}

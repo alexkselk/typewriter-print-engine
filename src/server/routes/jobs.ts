@@ -1,3 +1,4 @@
+
 import { IncomingMessage, ServerResponse } from 'http';
 import { CreateJobInput, JobManager } from '../../jobs/jobManager';
 import { PrintPipeline } from '../../core/printPipeline';
@@ -57,12 +58,26 @@ export async function handleJobsRequest(
 
         try {
             const createdJob = jobManager.create(input);
-            const processedJob = await pipeline.process(createdJob.id);
 
-            sendJson(response, 201, processedJob);
+            response.setHeader(
+                'Location',
+                `/api/v1/jobs/${createdJob.id}`
+            );
+
+            response.once('finish', () => {
+                setImmediate(() => {
+                    void pipeline.process(createdJob.id).catch(() => {
+                        // Processing errors are stored in the job state.
+                    });
+                });
+            });
+
+            sendJson(response, 202, createdJob);
         } catch (error) {
             sendJson(response, 400, {
-                error: error instanceof Error ? error.message : 'Invalid job.'
+                error: error instanceof Error
+                    ? error.message
+                    : 'Invalid job.'
             });
         }
 
@@ -77,12 +92,18 @@ export async function handleJobsRequest(
         const jobId = decodeURIComponent(printMatch[1]);
 
         try {
-            const job = await pipeline.print(jobId);
-            sendJson(response, 200, job);
+            const job = pipeline.startPrint(jobId);
+
+            response.setHeader(
+                'Location',
+                `/api/v1/jobs/${jobId}`
+            );
+
+            sendJson(response, 202, job);
         } catch (error) {
             const message = error instanceof Error
                 ? error.message
-                : 'Unable to print job.';
+                : 'Unable to start printing.';
 
             const statusCode = message.startsWith('Job not found:')
                 ? 404
@@ -107,7 +128,9 @@ export async function handleJobsRequest(
         const job = jobManager.get(jobId);
 
         if (!job) {
-            sendJson(response, 404, { error: 'Job not found.' });
+            sendJson(response, 404, {
+                error: 'Job not found.'
+            });
             return;
         }
 
@@ -135,5 +158,7 @@ export async function handleJobsRequest(
     }
 
     response.setHeader('Allow', 'GET, POST, DELETE');
-    sendJson(response, 405, { error: 'Method Not Allowed' });
+    sendJson(response, 405, {
+        error: 'Method Not Allowed'
+    });
 }

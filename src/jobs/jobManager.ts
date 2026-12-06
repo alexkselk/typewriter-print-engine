@@ -132,9 +132,23 @@ export class JobManager {
         return { ...record.document };
     }
 
+
     cancel(jobId: string): PrintJob {
+        const record = this.jobs.get(jobId);
+
+        if (!record) {
+            throw new Error(`Job not found: ${jobId}`);
+        }
+
+        if (record.job.status === 'printing') {
+            throw new Error(
+                'Job cannot be cancelled after printing has started.'
+            );
+        }
+
         return this.transition(jobId, 'cancelled');
     }
+
 
     transition(
         jobId: string,
