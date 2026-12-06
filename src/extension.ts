@@ -20,7 +20,8 @@ interface PrinterResponse {
     }[];
 }
 
-interface RuntimeResponse {
+interface RuntimeSnapshot {
+    componentId: string;
     status: string;
     progress: {
         stage: string;
@@ -40,6 +41,10 @@ class EngineController {
         private readonly runtimePath: string,
         private readonly output: vscode.OutputChannel
     ) { }
+
+    log(message: string): void {
+        this.output.appendLine(message);
+    }
 
     async start(): Promise<void> {
         if (this.baseUrl) {
@@ -240,6 +245,114 @@ class EngineController {
         });
     }
 
+    async subscribeRuntime(
+        componentId: string,
+        listener: (snapshot: RuntimeSnapshot) => void
+    ): Promise<() => void> {
+        await this.start();
+
+        if (!this.baseUrl) {
+            throw new Error('Print Engine is not running.');
+        }
+
+        const pathname =
+            `/api/v1/runtime/${encodeURIComponent(componentId)}/events`;
+
+        const url = new URL(pathname, this.baseUrl);
+
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let buffer = '';
+
+            const req = http.request(
+                {
+                    hostname: url.hostname,
+                    port: Number(url.port),
+                    path: url.pathname,
+                    method: 'GET',
+                    headers: {
+                        Accept: 'text/event-stream'
+                    }
+                },
+                response => {
+                    const statusCode = response.statusCode ?? 500;
+
+                    if (statusCode < 200 || statusCode >= 300) {
+                        response.resume();
+
+                        if (!settled) {
+                            settled = true;
+                            reject(
+                                new Error(
+                                    `Runtime event stream failed: HTTP ${statusCode}`
+                                )
+                            );
+                        }
+
+                        return;
+                    }
+
+                    response.setEncoding('utf8');
+
+                    response.on('data', (chunk: string) => {
+                        buffer += chunk;
+
+                        const events = buffer.split(/\r?\n\r?\n/);
+                        buffer = events.pop() ?? '';
+
+                        for (const event of events) {
+                            const dataLine = event
+                                .split(/\r?\n/)
+                                .find(line => line.startsWith('data:'));
+
+                            if (!dataLine) {
+                                continue;
+                            }
+
+                            try {
+                                const snapshot = JSON.parse(
+                                    dataLine.slice(5).trim()
+                                ) as RuntimeSnapshot;
+
+                                listener(snapshot);
+                            } catch (error) {
+                                this.output.appendLine(
+                                    `Invalid runtime event: ${getErrorMessage(error)}`
+                                );
+                            }
+                        }
+                    });
+
+                    response.once('end', () => {
+                        if (!settled) {
+                            settled = true;
+                            reject(
+                                new Error('Runtime event stream was closed.')
+                            );
+                        }
+                    });
+
+                    if (!settled) {
+                        settled = true;
+
+                        resolve(() => {
+                            req.destroy();
+                        });
+                    }
+                }
+            );
+
+            req.once('error', error => {
+                if (!settled) {
+                    settled = true;
+                    reject(error);
+                }
+            });
+
+            req.end();
+        });
+    }
+
     async waitForStatus(
         jobId: string,
         expected: string[],
@@ -290,137 +403,77 @@ function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-
-async function installChromium(
-    output: vscode.OutputChannel
+async function runRuntimeOperation(
+    componentId: string,
+    method: 'POST' | 'DELETE',
+    title: string,
+    successMessage: string,
+    timeoutMs: number
 ): Promise<void> {
     if (!engine) {
         throw new Error('Print Engine is not initialized.');
     }
 
+    const endpoint =
+        `/api/v1/runtime/${encodeURIComponent(componentId)}`;
+
     await vscode.window.withProgress(
         {
             location: vscode.ProgressLocation.Notification,
-            title: 'TypeWriter Print: Chromium Install',
+            title,
             cancellable: false
         },
         async progress => {
-            let finished = false;
-            let progressArtifact: string | undefined;
-            let reportedPercent = 0;
+            let unsubscribe: (() => void) | undefined;
 
-            const installRequest = engine!.request<{
-                status: string;
-                executablePath: string;
-            }>(
-                'POST',
-                '/api/v1/runtime/chromium',
-                undefined,
-                10 * 60 * 1000
-            ).finally(() => {
-                finished = true;
-            });
+            try {
+                unsubscribe = await engine!.subscribeRuntime(
+                    componentId,
+                    snapshot => {
+                        const current = snapshot.progress;
 
-            let lastMessage = '';
+                        const message = current.percent !== null
+                            ? `${current.artifact ?? current.stage}: ${current.percent}%`
+                            : current.stage;
 
-            while (!finished) {
-                try {
-                    const runtime = await engine!.request<RuntimeResponse>(
-                        'GET',
-                        '/api/v1/runtime/chromium'
-                    );
-
-                    const current = runtime.progress;
-
-                    const message = current.percent !== null
-                        ? `${current.artifact ?? current.stage}: ${current.percent}%`
-                        : current.stage;
-
-                    if (message !== lastMessage) {
-                        let increment = 0;
-
-                        if (current.percent !== null) {
-                            if (!progressArtifact) {
-                                progressArtifact = current.artifact ?? current.stage;
-                            }
-
-                            // Индикатор VS Code монотонный.
-                            // Считаем прогресс основного загружаемого файла.
-                            if (
-                                (current.artifact ?? current.stage) === progressArtifact &&
-                                current.percent > reportedPercent
-                            ) {
-                                increment = current.percent - reportedPercent;
-                                reportedPercent = current.percent;
-                            }
-                        }
-
-                        progress.report({
-                            message,
-                            ...(increment > 0 ? { increment } : {})
-                        });
-
-                        lastMessage = message;
+                        progress.report({ message });
                     }
-                } catch (error) {
-                    output.appendLine(
-                        `Chromium progress check: ${error instanceof Error ? error.message : String(error)
-                        }`
-                    );
-                }
+                );
 
-                await new Promise(resolve => setTimeout(resolve, 200));
-            }
+                await engine!.request(
+                    method,
+                    endpoint,
+                    undefined,
+                    timeoutMs
+                );
 
-            await installRequest;
-
-            // Завершаем индикатор после проверки и установки зависимостей.
-            if (reportedPercent < 100) {
-                progress.report({
-                    increment: 100 - reportedPercent,
-                    message: 'Chromium installed'
-                });
-            } else {
-                progress.report({
-                    message: 'Chromium installed'
-                });
+                progress.report({ message: successMessage });
+            } finally {
+                unsubscribe?.();
             }
         }
     );
 
-    vscode.window.showInformationMessage(
-        'TypeWriter Print: Chromium is installed.'
+    vscode.window.showInformationMessage(successMessage);
+}
+
+async function installChromium(): Promise<void> {
+    await runRuntimeOperation(
+        'chromium',
+        'POST',
+        'TypeWriter Print: Chromium Install',
+        'Chromium installed',
+        10 * 60 * 1000
     );
 }
 
-
 async function removeChromium(): Promise<void> {
-    if (!engine) {
-        throw new Error('Print Engine is not initialized.');
-    }
-
-    await vscode.window.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title: 'TypeWriter Print: Chromium Remove',
-            cancellable: false
-        },
-        async progress => {
-            progress.report({ message: 'Removing Chromium...' });
-
-            await engine!.request(
-                'DELETE',
-                '/api/v1/runtime/chromium',
-                undefined,
-                60000
-            );
-
-            progress.report({ message: 'Chromium removed' });
-        }
-    );
-
-    vscode.window.showInformationMessage(
-        'TypeWriter Print: Chromium has been removed.'
+    await runRuntimeOperation(
+        'chromium',
+        'DELETE',
+        'TypeWriter Print: Chromium Remove',
+        'Chromium removed',
+        60000
     );
 }
 
@@ -563,7 +616,7 @@ export function activate(context: vscode.ExtensionContext): void {
         'typewriter-print.installChromium',
         async () => {
             try {
-                await installChromium(output);
+                await installChromium();
             } catch (error) {
                 const message = getErrorMessage(error);
 

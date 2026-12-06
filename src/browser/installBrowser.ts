@@ -15,15 +15,34 @@ async function main(): Promise<void> {
 
     runtimeManager.register(new ChromiumRuntime());
 
-    process.stdout.write('Checking Chromium...\n');
+    const unsubscribe = runtimeManager.subscribe(snapshot => {
+        const { progress, status, componentId } = snapshot;
+        const percent = progress.percent === null
+            ? ''
+            : ` ${progress.percent}%`;
 
-    const executablePath = await runtimeManager.ensure('chromium');
+        const artifact = progress.artifact
+            ? ` [${progress.artifact}]`
+            : '';
 
-    process.stdout.write('\nChromium is ready.\n');
-    process.stdout.write(
-        `Status: ${runtimeManager.getStatus('chromium')}\n`
-    );
-    process.stdout.write(`Executable: ${executablePath}\n`);
+        process.stdout.write(
+            `[${componentId}] ${status}: ${progress.stage}${percent}${artifact}\n`
+        );
+    });
+
+    try {
+        process.stdout.write('Checking Chromium...\n');
+
+        const executablePath = await runtimeManager.ensure('chromium');
+
+        process.stdout.write('\nChromium is ready.\n');
+        process.stdout.write(
+            `Status: ${runtimeManager.getStatus('chromium')}\n`
+        );
+        process.stdout.write(`Executable: ${executablePath}\n`);
+    } finally {
+        unsubscribe();
+    }
 }
 
 main().catch(error => {

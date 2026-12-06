@@ -15,14 +15,33 @@ async function main(): Promise<void> {
 
     runtimeManager.register(new ChromiumRuntime());
 
-    process.stdout.write('Removing Chromium...\n');
+    const unsubscribe = runtimeManager.subscribe(snapshot => {
+        const { progress, status, componentId } = snapshot;
+        const percent = progress.percent === null
+            ? ''
+            : ` ${progress.percent}%`;
 
-    await runtimeManager.remove('chromium');
+        const artifact = progress.artifact
+            ? ` [${progress.artifact}]`
+            : '';
 
-    process.stdout.write('Chromium removed.\n');
-    process.stdout.write(
-        `Status: ${runtimeManager.getStatus('chromium')}\n`
-    );
+        process.stdout.write(
+            `[${componentId}] ${status}: ${progress.stage}${percent}${artifact}\n`
+        );
+    });
+
+    try {
+        process.stdout.write('Removing Chromium...\n');
+
+        await runtimeManager.remove('chromium');
+
+        process.stdout.write('Chromium removed.\n');
+        process.stdout.write(
+            `Status: ${runtimeManager.getStatus('chromium')}\n`
+        );
+    } finally {
+        unsubscribe();
+    }
 }
 
 main().catch(error => {

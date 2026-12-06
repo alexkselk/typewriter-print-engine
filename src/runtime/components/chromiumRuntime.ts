@@ -5,128 +5,102 @@ import * as path from 'path';
 
 import {
     RuntimeComponent,
-    RuntimeProgress,
-    RuntimeStatus
+    RuntimeProgressReporter
 } from '../runtimeManager';
 
 export class ChromiumRuntime implements RuntimeComponent {
     readonly id = 'chromium';
 
-    private status: RuntimeStatus = 'not-installed';
+    async ensure(
+        runtimePath: string,
+        reportProgress: RuntimeProgressReporter
+    ): Promise<string> {
+        reportProgress({
+            status: 'checking',
+            stage: 'Checking installation',
+            percent: null
+        });
 
-    private progress: RuntimeProgress = {
-        stage: 'Not installed',
-        percent: null
-    };
+        const browsersPath = path.join(runtimePath, 'components');
 
-    getStatus(): RuntimeStatus {
-        return this.status;
+        await fs.mkdir(browsersPath, { recursive: true });
+
+        process.env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
+        process.env.PLAYWRIGHT_SKIP_BROWSER_GC = '1';
+
+        const { chromium } = await import('playwright');
+        const executablePath = this.getHeadlessShellPath(chromium);
+
+        if (await this.verifyBrowser(chromium, executablePath)) {
+            return executablePath;
+        }
+
+        await this.downloadBrowser(reportProgress);
+
+        reportProgress({
+            status: 'verifying',
+            stage: 'Verifying Chromium Headless Shell',
+            percent: null,
+            artifact: 'Chromium Headless Shell'
+        });
+
+        if (!(await this.verifyBrowser(chromium, executablePath))) {
+            throw new Error(
+                'Chromium Headless Shell was downloaded but could not be launched.'
+            );
+        }
+
+        return executablePath;
     }
 
-    getProgress(): RuntimeProgress {
-        return { ...this.progress };
-    }
+    async remove(
+        runtimePath: string,
+        reportProgress: RuntimeProgressReporter
+    ): Promise<void> {
+        const browsersPath = path.join(runtimePath, 'components');
 
-    private setProgress(
-        stage: string,
-        percent: number | null = null,
-        artifact?: string
-    ): void {
-        this.progress = {
-            stage,
-            percent,
-            ...(artifact ? { artifact } : {})
-        };
-    }
+        reportProgress({
+            stage: 'Removing Chromium',
+            percent: null
+        });
 
-    async ensure(runtimePath: string): Promise<string> {
-        this.status = 'checking';
-        this.setProgress('Checking installation');
+        let entries: string[];
 
         try {
-            const browsersPath = path.join(runtimePath, 'components');
-
-            await fs.mkdir(browsersPath, { recursive: true });
-
-            process.env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
-            process.env.PLAYWRIGHT_SKIP_BROWSER_GC = '1';
-
-            const { chromium } = await import('playwright');
-            const executablePath = this.getHeadlessShellPath(chromium);
-
-            if (await this.verifyBrowser(chromium, executablePath)) {
-                this.status = 'ready';
-                this.setProgress('Ready', 100);
-                return executablePath;
-            }
-
-            this.status = 'downloading';
-            this.setProgress('Starting download', 0);
-
-            await this.downloadBrowser();
-
-            this.status = 'verifying';
-            this.setProgress('Verifying installation');
-
-            if (!(await this.verifyBrowser(chromium, executablePath))) {
-                throw new Error(
-                    'Chromium Headless Shell was downloaded but could not be launched.'
-                );
-            }
-
-            this.status = 'ready';
-            this.setProgress('Ready', 100);
-
-            return executablePath;
+            entries = await fs.readdir(browsersPath);
         } catch (error) {
-            this.status = 'failed';
-            this.setProgress('Installation failed');
+            if (
+                error instanceof Error &&
+                'code' in error &&
+                error.code === 'ENOENT'
+            ) {
+                return;
+            }
+
             throw error;
         }
-    }
 
-    async remove(runtimePath: string): Promise<void> {
-        this.status = 'checking';
-        this.setProgress('Removing Chromium');
+        const directories = entries.filter(name =>
+            /^(chromium|chromium_headless_shell|ffmpeg|winldd)-/.test(name)
+        );
 
-        try {
-            const browsersPath = path.join(runtimePath, 'components');
+        for (let index = 0; index < directories.length; index++) {
+            const directory = directories[index];
 
-            let entries: string[];
+            reportProgress({
+                stage: `Removing ${directory}`,
+                percent: directories.length > 0
+                    ? Math.round(
+                        ((index + 1) / directories.length) * 100
+                    )
+                    : null,
+                artifact: directory
+            });
 
-            try {
-                entries = await fs.readdir(browsersPath);
-            } catch (error) {
-                if (
-                    error instanceof Error &&
-                    'code' in error &&
-                    error.code === 'ENOENT'
-                ) {
-                    this.status = 'not-installed';
-                    this.setProgress('Not installed');
-                    return;
-                }
-
-                throw error;
-            }
-
-            const chromiumDirectories = entries.filter(name =>
-                /^(chromium|chromium_headless_shell|ffmpeg|winldd)-/.test(name)
-            );
-
-            for (const directory of chromiumDirectories) {
-                await fs.rm(path.join(browsersPath, directory), {
-                    recursive: true,
-                    force: true
-                });
-            }
-
-            this.status = 'not-installed';
-            this.setProgress('Not installed');
-        } catch (error) {
-            this.status = 'failed';
-            this.setProgress('Removal failed');
-            throw error;
+            await fs.rm(path.join(browsersPath, directory), {
+                recursive: true,
+                force: true
+            });
         }
     }
 
@@ -134,11 +108,7 @@ export class ChromiumRuntime implements RuntimeComponent {
         chromium: typeof import('playwright').chromium
     ): string {
         const browserPath = chromium.executablePath();
-
-        const browserDirectory = path.dirname(
-            path.dirname(browserPath)
-        );
-
+        const browserDirectory = path.dirname(path.dirname(browserPath));
         const revision = this.getBrowserRevision(chromium);
 
         return path.join(
@@ -188,7 +158,7 @@ export class ChromiumRuntime implements RuntimeComponent {
                 : String(error);
 
             process.stderr.write(
-                `\n[Chromium Headless Shell verification error]\n${message}\n\n`
+                `\n[Chromium verification error]\n${message}\n\n`
             );
 
             if (browser) {
@@ -199,7 +169,9 @@ export class ChromiumRuntime implements RuntimeComponent {
         }
     }
 
-    private async downloadBrowser(): Promise<void> {
+    private async downloadBrowser(
+        reportProgress: RuntimeProgressReporter
+    ): Promise<void> {
         const cliPath = path.resolve(
             process.cwd(),
             'node_modules',
@@ -226,83 +198,172 @@ export class ChromiumRuntime implements RuntimeComponent {
                 }
             );
 
-            let lineBuffer = '';
-            let parseBuffer = '';
-            let currentArtifact = 'Chromium Headless Shell';
+            let stdoutBuffer = '';
+            let stderrBuffer = '';
 
-            const processOutput = (
+            let currentArtifact = 'Chromium Headless Shell';
+            let lastPercent = -1;
+            let settled = false;
+
+            const finish = (error?: Error): void => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve();
+                }
+            };
+
+            const cleanLine = (line: string): string => {
+                return line.replace(
+                    /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,
+                    ''
+                ).trim();
+            };
+
+            const processLine = (rawLine: string): void => {
+                const line = cleanLine(rawLine);
+
+                if (!line) {
+                    return;
+                }
+
+                // Playwright сообщает название артефакта отдельно.
+                const downloading = line.match(
+                    /^Downloading\s+(.+)$/i
+                );
+
+                if (downloading) {
+                    currentArtifact = downloading[1]
+                        .replace(/\s+from\s+https?:\/\/.*$/i, '')
+                        .trim();
+
+                    lastPercent = -1;
+
+                    reportProgress({
+                        status: 'downloading',
+                        stage: 'Downloading',
+                        percent: 0,
+                        artifact: currentArtifact
+                    });
+
+                    return;
+                }
+
+                // Формат Playwright 1.65.2 в режиме stdout pipe:
+                // |■■■■■■                    |  20% of 115.1 MiB
+                const percentMatch = line.match(
+                    /(\d{1,3})\s*%\s*(?:of\b|$)/
+                );
+
+                if (percentMatch) {
+                    const percent = Math.max(
+                        0,
+                        Math.min(100, Number(percentMatch[1]))
+                    );
+
+                    if (percent !== lastPercent) {
+                        lastPercent = percent;
+
+                        reportProgress({
+                            status: 'downloading',
+                            stage: 'Downloading',
+                            percent,
+                            artifact: currentArtifact
+                        });
+                    }
+
+                    return;
+                }
+
+                // Playwright выводит это после распаковки архива.
+                const downloaded = line.match(
+                    /^(.+?) downloaded to /i
+                );
+
+                if (downloaded) {
+                    currentArtifact = downloaded[1].trim();
+
+                    reportProgress({
+                        status: 'downloading',
+                        stage: 'Downloaded',
+                        percent: 100,
+                        artifact: currentArtifact
+                    });
+                }
+            };
+
+            const processChunk = (
                 chunk: Buffer,
-                stream: NodeJS.WriteStream
+                stream: NodeJS.WriteStream,
+                getBuffer: () => string,
+                setBuffer: (value: string) => void
             ): void => {
                 const value = chunk.toString('utf8');
 
-                // Не теряем исходный вывод Playwright.
+                // Сохраняем исходный вывод в консоли.
                 stream.write(value);
 
-                // Ищем проценты непосредственно в потоке,
-                // не дожидаясь окончания строки.
-                parseBuffer = (parseBuffer + value).slice(-512);
+                // Каждый поток имеет собственный буфер.
+                let buffer = getBuffer() + value;
 
-                const cleanBuffer = parseBuffer.replace(
-                    /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,
-                    ''
-                );
+                const lines = buffer.split(/[\r\n]+/);
+                buffer = lines.pop() ?? '';
 
-                const matches = [
-                    ...cleanBuffer.matchAll(/\b(\d{1,3})\s*%/g)
-                ];
-
-                if (matches.length > 0) {
-                    const rawPercent = Number(
-                        matches[matches.length - 1][1]
-                    );
-
-                    this.setProgress(
-                        'Downloading',
-                        Math.max(0, Math.min(100, rawPercent)),
-                        currentArtifact
-                    );
-                }
-
-                // Playwright может обновлять одну строку через \r.
-                lineBuffer += value;
-
-                const lines = lineBuffer.split(/[\r\n]+/);
-                lineBuffer = lines.pop() ?? '';
+                setBuffer(buffer);
 
                 for (const line of lines) {
-                    const cleanLine = line.replace(
-                        /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,
-                        ''
-                    ).trim();
-
-                    const downloading = cleanLine.match(
-                        /Downloading\s+(.+)/i
-                    );
-
-                    if (downloading) {
-                        currentArtifact = downloading[1].trim();
-                    }
+                    processLine(line);
                 }
             };
 
             child.stdout?.on('data', (chunk: Buffer) => {
-                processOutput(chunk, process.stdout);
+                processChunk(
+                    chunk,
+                    process.stdout,
+                    () => stdoutBuffer,
+                    value => {
+                        stdoutBuffer = value;
+                    }
+                );
             });
 
             child.stderr?.on('data', (chunk: Buffer) => {
-                processOutput(chunk, process.stderr);
+                processChunk(
+                    chunk,
+                    process.stderr,
+                    () => stderrBuffer,
+                    value => {
+                        stderrBuffer = value;
+                    }
+                );
             });
 
-            child.once('error', reject);
+            child.once('error', error => {
+                finish(error);
+            });
 
             child.once('exit', (code, signal) => {
+                // Обрабатываем последние незавершённые строки.
+                if (stdoutBuffer.trim()) {
+                    processLine(stdoutBuffer);
+                }
+
+                if (stderrBuffer.trim()) {
+                    processLine(stderrBuffer);
+                }
+
                 if (code === 0) {
-                    resolve();
+                    finish();
                     return;
                 }
 
-                reject(
+                finish(
                     new Error(
                         `Chromium installation failed. Exit code: ${code}, signal: ${signal}`
                     )

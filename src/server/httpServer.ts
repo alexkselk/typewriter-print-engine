@@ -41,6 +41,49 @@ function sendJson(
     response.end(payload);
 }
 
+function handleRuntimeEvents(
+    response: ServerResponse,
+    runtimeManager: RuntimeManager,
+    componentId: string
+): void {
+    try {
+        const initialSnapshot = runtimeManager.getSnapshot(componentId);
+
+        response.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        });
+
+        response.write(
+            `data: ${JSON.stringify(initialSnapshot)}\n\n`
+        );
+
+        const unsubscribe = runtimeManager.subscribe(snapshot => {
+            if (snapshot.componentId !== componentId) {
+                return;
+            }
+
+            if (response.destroyed || response.writableEnded) {
+                return;
+            }
+
+            response.write(
+                `data: ${JSON.stringify(snapshot)}\n\n`
+            );
+        });
+
+        response.once('close', unsubscribe);
+    } catch (error) {
+        sendJson(response, 404, {
+            error: error instanceof Error
+                ? error.message
+                : 'Runtime component not found.'
+        });
+    }
+}
+
 function createRequestHandler(
     jobManager: JobManager,
     pipeline: PrintPipeline,
@@ -65,32 +108,57 @@ function createRequestHandler(
             return;
         }
 
-        if (
-            requestUrl.pathname === '/api/v1/runtime/chromium'
-        ) {
+        const runtimeEventsMatch = requestUrl.pathname.match(
+            /^\/api\/v1\/runtime\/([a-zA-Z0-9_-]+)\/events$/
+        );
+
+        if (method === 'GET' && runtimeEventsMatch) {
+            handleRuntimeEvents(
+                response,
+                runtimeManager,
+                runtimeEventsMatch[1]
+            );
+            return;
+        }
+
+        const runtimeMatch = requestUrl.pathname.match(
+            /^\/api\/v1\/runtime\/([a-zA-Z0-9_-]+)$/
+        );
+
+        if (runtimeMatch) {
+            const componentId = runtimeMatch[1];
+
             if (method === 'GET') {
-                sendJson(response, 200, {
-                    status: runtimeManager.getStatus('chromium'),
-                    progress: runtimeManager.getProgress('chromium')
-                });
+                try {
+                    sendJson(
+                        response,
+                        200,
+                        runtimeManager.getSnapshot(componentId)
+                    );
+                } catch (error) {
+                    sendJson(response, 404, {
+                        error: error instanceof Error
+                            ? error.message
+                            : 'Runtime component not found.'
+                    });
+                }
+
                 return;
             }
 
             if (method === 'POST') {
                 try {
-                    const executablePath = await runtimeManager.ensure(
-                        'chromium'
-                    );
+                    const result = await runtimeManager.ensure(componentId);
 
                     sendJson(response, 200, {
-                        status: runtimeManager.getStatus('chromium'),
-                        executablePath
+                        ...runtimeManager.getSnapshot(componentId),
+                        executablePath: result
                     });
                 } catch (error) {
                     sendJson(response, 500, {
                         error: error instanceof Error
                             ? error.message
-                            : 'Chromium installation failed.'
+                            : 'Runtime installation failed.'
                     });
                 }
 
@@ -99,16 +167,18 @@ function createRequestHandler(
 
             if (method === 'DELETE') {
                 try {
-                    await runtimeManager.remove('chromium');
+                    await runtimeManager.remove(componentId);
 
-                    sendJson(response, 200, {
-                        status: runtimeManager.getStatus('chromium')
-                    });
+                    sendJson(
+                        response,
+                        200,
+                        runtimeManager.getSnapshot(componentId)
+                    );
                 } catch (error) {
                     sendJson(response, 500, {
                         error: error instanceof Error
                             ? error.message
-                            : 'Chromium removal failed.'
+                            : 'Runtime removal failed.'
                     });
                 }
 

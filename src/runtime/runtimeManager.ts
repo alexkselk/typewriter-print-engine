@@ -13,16 +13,32 @@ export interface RuntimeProgress {
     artifact?: string;
 }
 
+export interface RuntimeProgressUpdate extends RuntimeProgress {
+    status?: RuntimeStatus;
+}
+
+export interface RuntimeSnapshot {
+    componentId: string;
+    status: RuntimeStatus;
+    progress: RuntimeProgress;
+}
+
+export type RuntimeProgressReporter = (
+    update: RuntimeProgressUpdate
+) => void;
+
 export interface RuntimeComponent {
     readonly id: string;
 
-    ensure(runtimePath: string): Promise<string>;
+    ensure(
+        runtimePath: string,
+        reportProgress: RuntimeProgressReporter
+    ): Promise<string>;
 
-    remove(runtimePath: string): Promise<void>;
-
-    getStatus(): RuntimeStatus;
-
-    getProgress(): RuntimeProgress;
+    remove(
+        runtimePath: string,
+        reportProgress: RuntimeProgressReporter
+    ): Promise<void>;
 }
 
 interface RuntimeOperation {
@@ -30,9 +46,14 @@ interface RuntimeOperation {
     promise: Promise<unknown>;
 }
 
+export type RuntimeListener = (snapshot: RuntimeSnapshot) => void;
+
 export class RuntimeManager {
     private readonly components = new Map<string, RuntimeComponent>();
     private readonly operations = new Map<string, RuntimeOperation>();
+    private readonly statuses = new Map<string, RuntimeStatus>();
+    private readonly progresses = new Map<string, RuntimeProgress>();
+    private readonly listeners = new Set<RuntimeListener>();
 
     constructor(private readonly runtimePath: string) {}
 
@@ -44,6 +65,19 @@ export class RuntimeManager {
         }
 
         this.components.set(component.id, component);
+        this.statuses.set(component.id, 'not-installed');
+        this.progresses.set(component.id, {
+            stage: 'Not installed',
+            percent: null
+        });
+    }
+
+    subscribe(listener: RuntimeListener): () => void {
+        this.listeners.add(listener);
+
+        return () => {
+            this.listeners.delete(listener);
+        };
     }
 
     ensure(componentId: string): Promise<string> {
@@ -60,7 +94,32 @@ export class RuntimeManager {
             );
         }
 
-        const promise = component.ensure(this.runtimePath).finally(() => {
+        this.publish(componentId, {
+            status: 'checking',
+            stage: 'Checking installation',
+            percent: null
+        });
+
+        const promise = component.ensure(
+            this.runtimePath,
+            update => this.publish(componentId, update)
+        ).then(result => {
+            this.publish(componentId, {
+                status: 'ready',
+                stage: 'Ready',
+                percent: 100
+            });
+
+            return result;
+        }).catch(error => {
+            this.publish(componentId, {
+                status: 'failed',
+                stage: 'Installation failed',
+                percent: null
+            });
+
+            throw error;
+        }).finally(() => {
             this.operations.delete(componentId);
         });
 
@@ -86,7 +145,30 @@ export class RuntimeManager {
             );
         }
 
-        const promise = component.remove(this.runtimePath).finally(() => {
+        this.publish(componentId, {
+            status: 'checking',
+            stage: 'Removing',
+            percent: null
+        });
+
+        const promise = component.remove(
+            this.runtimePath,
+            update => this.publish(componentId, update)
+        ).then(() => {
+            this.publish(componentId, {
+                status: 'not-installed',
+                stage: 'Not installed',
+                percent: null
+            });
+        }).catch(error => {
+            this.publish(componentId, {
+                status: 'failed',
+                stage: 'Removal failed',
+                percent: null
+            });
+
+            throw error;
+        }).finally(() => {
             this.operations.delete(componentId);
         });
 
@@ -99,11 +181,55 @@ export class RuntimeManager {
     }
 
     getStatus(componentId: string): RuntimeStatus {
-        return this.getComponent(componentId).getStatus();
+        this.getComponent(componentId);
+        return this.statuses.get(componentId) ?? 'not-installed';
     }
 
     getProgress(componentId: string): RuntimeProgress {
-        return this.getComponent(componentId).getProgress();
+        this.getComponent(componentId);
+
+        const progress = this.progresses.get(componentId);
+
+        return progress
+            ? { ...progress }
+            : { stage: 'Not installed', percent: null };
+    }
+
+    getSnapshot(componentId: string): RuntimeSnapshot {
+        return {
+            componentId,
+            status: this.getStatus(componentId),
+            progress: this.getProgress(componentId)
+        };
+    }
+
+    private publish(
+        componentId: string,
+        update: RuntimeProgressUpdate
+    ): void {
+        if (update.status) {
+            this.statuses.set(componentId, update.status);
+        }
+
+        const progress: RuntimeProgress = {
+            stage: update.stage,
+            percent: update.percent,
+            ...(update.artifact ? { artifact: update.artifact } : {})
+        };
+
+        this.progresses.set(componentId, progress);
+
+        const snapshot = this.getSnapshot(componentId);
+
+        for (const listener of this.listeners) {
+            try {
+                listener(snapshot);
+            } catch (error) {
+                process.stderr.write(
+                    `Runtime progress listener failed: ${String(error)}\n`
+                );
+            }
+        }
     }
 
     private getComponent(componentId: string): RuntimeComponent {
