@@ -7,6 +7,7 @@ export interface NativePrintResult {
 }
 
 interface NativeAddon {
+    getPrinters(): string[];
     printText(content: string): NativePrintResult;
 }
 
@@ -23,6 +24,10 @@ function getNativeAddon(): NativeAddon {
     }
 
     return nativeAddon;
+}
+
+export function getPrinters(): string[] {
+    return getNativeAddon().getPrinters();
 }
 
 export function printText(content: string): NativePrintResult {

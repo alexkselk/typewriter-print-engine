@@ -1,15 +1,26 @@
+
 import { JobManager, PrintJob } from '../jobs/jobManager';
+import {
+    PrintAdapter,
+    PrinterInfo
+} from '../platform/printAdapter';
 import {
     PlainTextRenderer,
     RenderedDocument
 } from '../renderers/plainTextRenderer';
-import { printText } from '../platform/windows/nativePrinter';
 
 export class PrintPipeline {
     private readonly renderer = new PlainTextRenderer();
     private readonly renderedDocuments = new Map<string, RenderedDocument>();
 
-    constructor(private readonly jobManager: JobManager) {}
+    constructor(
+        private readonly jobManager: JobManager,
+        private readonly printAdapter: PrintAdapter
+    ) {}
+
+    listPrinters(): PrinterInfo[] {
+        return this.printAdapter.listPrinters();
+    }
 
     async process(jobId: string): Promise<PrintJob> {
         const job = this.jobManager.get(jobId);
@@ -84,9 +95,9 @@ export class PrintPipeline {
         this.jobManager.transition(jobId, 'printing');
 
         try {
-            const result = printText(
-                rendered.content.toString('utf8')
-            );
+            const result = this.printAdapter.print({
+                content: rendered.content.toString('utf8')
+            });
 
             if (result.status === 'cancelled') {
                 return this.jobManager.transition(jobId, 'cancelled');

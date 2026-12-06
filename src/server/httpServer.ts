@@ -1,3 +1,4 @@
+
 import {
     createServer,
     IncomingMessage,
@@ -47,6 +48,7 @@ function createRequestHandler(
         response: ServerResponse
     ): Promise<void> => {
         const method = request.method ?? 'GET';
+
         const requestUrl = new URL(
             request.url ?? '/',
             'http://127.0.0.1'
@@ -61,6 +63,25 @@ function createRequestHandler(
         }
 
         if (
+            method === 'GET' &&
+            requestUrl.pathname === '/api/v1/printers'
+        ) {
+            try {
+                sendJson(response, 200, {
+                    printers: pipeline.listPrinters()
+                });
+            } catch (error) {
+                sendJson(response, 500, {
+                    error: error instanceof Error
+                        ? error.message
+                        : 'Unable to retrieve printers.'
+                });
+            }
+
+            return;
+        }
+
+        if (
             requestUrl.pathname === '/api/v1/jobs' ||
             requestUrl.pathname.startsWith('/api/v1/jobs/')
         ) {
@@ -71,6 +92,7 @@ function createRequestHandler(
                 pipeline,
                 requestUrl.pathname
             );
+
             return;
         }
 
@@ -86,7 +108,10 @@ export function createHttpServer(
 ): Promise<HttpServerHandle> {
     return new Promise((resolve, reject) => {
         const server: Server = createServer(
-            createRequestHandler(options.jobManager, options.pipeline)
+            createRequestHandler(
+                options.jobManager,
+                options.pipeline
+            )
         );
 
         const onError = (error: Error): void => {
@@ -101,21 +126,28 @@ export function createHttpServer(
 
             if (!address || typeof address === 'string') {
                 server.close();
-                reject(new Error('Could not determine HTTP server port.'));
+
+                reject(
+                    new Error('Could not determine HTTP server port.')
+                );
+
                 return;
             }
 
             resolve({
                 port: address.port,
-                close: () => new Promise<void>((closeResolve, closeReject) => {
-                    server.close((error) => {
-                        if (error) {
-                            closeReject(error);
-                        } else {
-                            closeResolve();
-                        }
-                    });
-                })
+
+                close: () => new Promise<void>(
+                    (closeResolve, closeReject) => {
+                        server.close(error => {
+                            if (error) {
+                                closeReject(error);
+                            } else {
+                                closeResolve();
+                            }
+                        });
+                    }
+                )
             });
         };
 
