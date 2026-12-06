@@ -28,6 +28,7 @@ class EngineController {
 
     constructor(
         private readonly extensionPath: string,
+        private readonly browserStoragePath: string,
         private readonly output: vscode.OutputChannel
     ) {}
 
@@ -57,20 +58,18 @@ class EngineController {
 
             this.output.appendLine('Starting TypeWriter Print Engine...');
 
-            const child = spawn(
-                process.execPath,
-                [enginePath],
-                {
-                    cwd: this.extensionPath,
-                    windowsHide: true,
-                    env: {
-                        ...process.env,
-                        ELECTRON_RUN_AS_NODE: '1',
-                        TYPEWRITER_PRINT_PORT: '0'
-                    },
-                    stdio: ['ignore', 'pipe', 'pipe']
-                }
-            );
+            const child = spawn(process.execPath, [enginePath], {
+                cwd: this.extensionPath,
+                windowsHide: true,
+                env: {
+                    ...process.env,
+                    ELECTRON_RUN_AS_NODE: '1',
+                    TYPEWRITER_PRINT_PORT: '0',
+                    PLAYWRIGHT_BROWSERS_PATH: this.browserStoragePath,
+                    PLAYWRIGHT_SKIP_BROWSER_GC: '1'
+                },
+                stdio: ['ignore', 'pipe', 'pipe']
+            });
 
             this.child = child;
 
@@ -84,7 +83,6 @@ class EngineController {
 
                 settled = true;
                 child.kill();
-
                 reject(new Error('Engine startup timed out.'));
             }, 15000);
 
@@ -112,9 +110,7 @@ class EngineController {
                 for (const line of lines) {
                     this.output.appendLine(`[Engine] ${line}`);
 
-                    const match = line.match(
-                        /http:\/\/127\.0\.0\.1:(\d+)/
-                    );
+                    const match = line.match(/http:\/\/127\.0\.0\.1:(\d+)/);
 
                     if (match && !this.baseUrl) {
                         this.baseUrl = `http://127.0.0.1:${match[1]}`;
@@ -129,9 +125,7 @@ class EngineController {
                 );
             });
 
-            child.once('error', error => {
-                finish(error);
-            });
+            child.once('error', error => finish(error));
 
             child.once('exit', (code, signal) => {
                 if (this.child === child) {
@@ -169,9 +163,7 @@ class EngineController {
         }
 
         const url = new URL(pathname, this.baseUrl);
-        const payload = body === undefined
-            ? undefined
-            : JSON.stringify(body);
+        const payload = body === undefined ? undefined : JSON.stringify(body);
 
         return new Promise<T>((resolve, reject) => {
             const req = http.request(
@@ -195,30 +187,24 @@ class EngineController {
                     });
 
                     response.on('end', () => {
-                        const text = Buffer.concat(chunks).toString('utf8');
+                        const responseText = Buffer.concat(chunks).toString('utf8');
 
                         let result: unknown;
 
                         try {
-                            result = JSON.parse(text);
+                            result = JSON.parse(responseText);
                         } catch {
-                            reject(
-                                new Error('Invalid response from Print Engine.')
-                            );
+                            reject(new Error('Invalid response from Print Engine.'));
                             return;
                         }
 
                         const statusCode = response.statusCode ?? 500;
 
                         if (statusCode < 200 || statusCode >= 300) {
-                            const error = result as {
-                                error?: string;
-                            };
+                            const error = result as { error?: string };
 
                             reject(
-                                new Error(
-                                    error.error ?? `HTTP ${statusCode}`
-                                )
+                                new Error(error.error ?? `HTTP ${statusCode}`)
                             );
                             return;
                         }
@@ -260,9 +246,7 @@ class EngineController {
             }
 
             if (job.status === 'failed') {
-                throw new Error(
-                    job.error?.message ?? 'Print job failed.'
-                );
+                throw new Error(job.error?.message ?? 'Print job failed.');
             }
 
             if (job.status === 'cancelled') {
@@ -291,12 +275,20 @@ class EngineController {
 let engine: EngineController | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
-    const output = vscode.window.createOutputChannel(
-        'TypeWriter Print'
-    );
+    const output = vscode.window.createOutputChannel('TypeWriter Print');
+
+    const browserStoragePath =
+        context.extensionMode === vscode.ExtensionMode.Development
+            ? path.join(
+                context.extensionPath,
+                '.dev-runtime',
+                'playwright-browsers'
+            )
+            : context.globalStorageUri.fsPath;
 
     engine = new EngineController(
         context.extensionPath,
+        browserStoragePath,
         output
     );
 

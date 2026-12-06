@@ -38,7 +38,8 @@
         "build": "npm run compile && npm run build:native",
         "vscode:prepublish": "npm run build",
         "start:engine": "node out/engine.js",
-        "print:test": "node out/print-file.js"
+        "print:test": "node out/print-file.js",
+        "browser:install": "npm run compile && node out/browser/installBrowser.js"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",
@@ -46,5 +47,8 @@
         "cross-env": "^7.0.3",
         "node-gyp": "10.3.1",
         "typescript": "^5.8.0"
+    },
+    "dependencies": {
+        "playwright": "1.65.2"
     }
 }
