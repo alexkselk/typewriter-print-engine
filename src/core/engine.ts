@@ -26,12 +26,9 @@ export class PrintEngine {
         }
 
         this.runtimeManager = new RuntimeManager(options.runtimePath);
-
         this.runtimeManager.register(new ChromiumRuntime());
 
-        this.pipeline = new PrintPipeline(
-            this.jobManager
-        );
+        this.pipeline = new PrintPipeline(this.jobManager);
     }
 
     async start(): Promise<{ host: string; port: number }> {
@@ -46,7 +43,8 @@ export class PrintEngine {
             host,
             port,
             jobManager: this.jobManager,
-            pipeline: this.pipeline
+            pipeline: this.pipeline,
+            runtimeManager: this.runtimeManager
         });
 
         return {

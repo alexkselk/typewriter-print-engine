@@ -20,6 +20,15 @@ interface PrinterResponse {
     }[];
 }
 
+interface RuntimeResponse {
+    status: string;
+    progress: {
+        stage: string;
+        percent: number | null;
+        artifact?: string;
+    };
+}
+
 class EngineController {
     private child: ChildProcess | undefined;
     private baseUrl: string | undefined;
@@ -106,7 +115,7 @@ class EngineController {
             child.stdout?.on('data', (data: Buffer) => {
                 stdoutBuffer += data.toString('utf8');
 
-                const lines = stdoutBuffer.split(/\r?\n/);
+                const lines = stdoutBuffer.split(/[\r\n]+/);
                 stdoutBuffer = lines.pop() ?? '';
 
                 for (const line of lines) {
@@ -122,8 +131,8 @@ class EngineController {
             });
 
             child.stderr?.on('data', (data: Buffer) => {
-                this.output.appendLine(
-                    `[Engine error] ${data.toString('utf8').trim()}`
+                this.output.append(
+                    `[Engine error] ${data.toString('utf8')}`
                 );
             });
 
@@ -156,7 +165,8 @@ class EngineController {
     async request<T>(
         method: string,
         pathname: string,
-        body?: unknown
+        body?: unknown,
+        timeoutMs = 15000
     ): Promise<T> {
         await this.start();
 
@@ -216,7 +226,7 @@ class EngineController {
                 }
             );
 
-            req.setTimeout(15000, () => {
+            req.setTimeout(timeoutMs, () => {
                 req.destroy(new Error('Print Engine request timed out.'));
             });
 
@@ -275,6 +285,106 @@ class EngineController {
 }
 
 let engine: EngineController | undefined;
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+async function installChromium(
+    output: vscode.OutputChannel
+): Promise<void> {
+    if (!engine) {
+        throw new Error('Print Engine is not initialized.');
+    }
+
+    await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: 'TypeWriter Print: Chromium Install',
+            cancellable: false
+        },
+        async progress => {
+            let finished = false;
+
+            const installRequest = engine!.request<{
+                status: string;
+                executablePath: string;
+            }>(
+                'POST',
+                '/api/v1/runtime/chromium',
+                undefined,
+                10 * 60 * 1000
+            ).finally(() => {
+                finished = true;
+            });
+
+            let lastMessage = '';
+
+            while (!finished) {
+                try {
+                    const runtime = await engine!.request<RuntimeResponse>(
+                        'GET',
+                        '/api/v1/runtime/chromium'
+                    );
+
+                    const current = runtime.progress;
+
+                    const message = current.percent !== null
+                        ? `${current.artifact ?? current.stage}: ${current.percent}%`
+                        : current.stage;
+
+                    if (message !== lastMessage) {
+                        progress.report({ message });
+                        lastMessage = message;
+                    }
+                } catch (error) {
+                    output.appendLine(
+                        `Chromium progress check: ${getErrorMessage(error)}`
+                    );
+                }
+
+                await new Promise(resolve => setTimeout(resolve, 250));
+            }
+
+            await installRequest;
+            progress.report({ message: 'Chromium installed' });
+        }
+    );
+
+    vscode.window.showInformationMessage(
+        'TypeWriter Print: Chromium is installed.'
+    );
+}
+
+async function removeChromium(): Promise<void> {
+    if (!engine) {
+        throw new Error('Print Engine is not initialized.');
+    }
+
+    await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: 'TypeWriter Print: Chromium Remove',
+            cancellable: false
+        },
+        async progress => {
+            progress.report({ message: 'Removing Chromium...' });
+
+            await engine!.request(
+                'DELETE',
+                '/api/v1/runtime/chromium',
+                undefined,
+                60000
+            );
+
+            progress.report({ message: 'Chromium removed' });
+        }
+    );
+
+    vscode.window.showInformationMessage(
+        'TypeWriter Print: Chromium has been removed.'
+    );
+}
 
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('TypeWriter Print');
@@ -400,9 +510,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     }
                 );
             } catch (error) {
-                const message = error instanceof Error
-                    ? error.message
-                    : String(error);
+                const message = getErrorMessage(error);
 
                 output.appendLine(`Print failed: ${message}`);
 
@@ -413,12 +521,48 @@ export function activate(context: vscode.ExtensionContext): void {
         }
     );
 
-    context.subscriptions.push(printCommand);
+    const installChromiumCommand = vscode.commands.registerCommand(
+        'typewriter-print.installChromium',
+        async () => {
+            try {
+                await installChromium(output);
+            } catch (error) {
+                const message = getErrorMessage(error);
+
+                output.appendLine(`Chromium installation failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
+        }
+    );
+
+    const removeChromiumCommand = vscode.commands.registerCommand(
+        'typewriter-print.removeChromium',
+        async () => {
+            try {
+                await removeChromium();
+            } catch (error) {
+                const message = getErrorMessage(error);
+
+                output.appendLine(`Chromium removal failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
+        }
+    );
+
+    context.subscriptions.push(
+        printCommand,
+        installChromiumCommand,
+        removeChromiumCommand
+    );
 
     void engine.start().catch(error => {
-        const message = error instanceof Error
-            ? error.message
-            : String(error);
+        const message = getErrorMessage(error);
 
         output.appendLine(`Engine startup failed: ${message}`);
 

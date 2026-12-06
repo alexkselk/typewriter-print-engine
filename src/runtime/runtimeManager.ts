@@ -7,6 +7,12 @@ export type RuntimeStatus =
     | 'ready'
     | 'failed';
 
+export interface RuntimeProgress {
+    stage: string;
+    percent: number | null;
+    artifact?: string;
+}
+
 export interface RuntimeComponent {
     readonly id: string;
 
@@ -15,6 +21,8 @@ export interface RuntimeComponent {
     remove(runtimePath: string): Promise<void>;
 
     getStatus(): RuntimeStatus;
+
+    getProgress(): RuntimeProgress;
 }
 
 interface RuntimeOperation {
@@ -92,6 +100,10 @@ export class RuntimeManager {
 
     getStatus(componentId: string): RuntimeStatus {
         return this.getComponent(componentId).getStatus();
+    }
+
+    getProgress(componentId: string): RuntimeProgress {
+        return this.getComponent(componentId).getProgress();
     }
 
     private getComponent(componentId: string): RuntimeComponent {

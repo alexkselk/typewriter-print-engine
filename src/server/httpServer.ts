@@ -8,6 +8,7 @@ import {
 
 import { JobManager } from '../jobs/jobManager';
 import { PrintPipeline } from '../core/printPipeline';
+import { RuntimeManager } from '../runtime/runtimeManager';
 import { getStatus } from './routes/status';
 import { handleJobsRequest } from './routes/jobs';
 
@@ -16,6 +17,7 @@ export interface HttpServerOptions {
     port: number;
     jobManager: JobManager;
     pipeline: PrintPipeline;
+    runtimeManager: RuntimeManager;
 }
 
 export interface HttpServerHandle {
@@ -41,7 +43,8 @@ function sendJson(
 
 function createRequestHandler(
     jobManager: JobManager,
-    pipeline: PrintPipeline
+    pipeline: PrintPipeline,
+    runtimeManager: RuntimeManager
 ) {
     return async (
         request: IncomingMessage,
@@ -60,6 +63,57 @@ function createRequestHandler(
         ) {
             sendJson(response, 200, getStatus());
             return;
+        }
+
+        if (
+            requestUrl.pathname === '/api/v1/runtime/chromium'
+        ) {
+            if (method === 'GET') {
+                sendJson(response, 200, {
+                    status: runtimeManager.getStatus('chromium'),
+                    progress: runtimeManager.getProgress('chromium')
+                });
+                return;
+            }
+
+            if (method === 'POST') {
+                try {
+                    const executablePath = await runtimeManager.ensure(
+                        'chromium'
+                    );
+
+                    sendJson(response, 200, {
+                        status: runtimeManager.getStatus('chromium'),
+                        executablePath
+                    });
+                } catch (error) {
+                    sendJson(response, 500, {
+                        error: error instanceof Error
+                            ? error.message
+                            : 'Chromium installation failed.'
+                    });
+                }
+
+                return;
+            }
+
+            if (method === 'DELETE') {
+                try {
+                    await runtimeManager.remove('chromium');
+
+                    sendJson(response, 200, {
+                        status: runtimeManager.getStatus('chromium')
+                    });
+                } catch (error) {
+                    sendJson(response, 500, {
+                        error: error instanceof Error
+                            ? error.message
+                            : 'Chromium removal failed.'
+                    });
+                }
+
+                return;
+            }
         }
 
         if (
@@ -110,7 +164,8 @@ export function createHttpServer(
         const server: Server = createServer(
             createRequestHandler(
                 options.jobManager,
-                options.pipeline
+                options.pipeline,
+                options.runtimeManager
             )
         );
 

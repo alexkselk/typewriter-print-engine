@@ -14,7 +14,9 @@
     "main": "./out/extension.js",
     "activationEvents": [
         "onStartupFinished",
-        "onCommand:typewriter-print.print"
+        "onCommand:typewriter-print.print",
+        "onCommand:typewriter-print.installChromium",
+        "onCommand:typewriter-print.removeChromium"
     ],
     "contributes": {
         "commands": [
@@ -22,6 +24,14 @@
                 "command": "typewriter-print.print",
                 "title": "Print",
                 "icon": "resources/printer.svg"
+            },
+            {
+                "command": "typewriter-print.installChromium",
+                "title": "TypeWriter Print: Chromium Install"
+            },
+            {
+                "command": "typewriter-print.removeChromium",
+                "title": "TypeWriter Print: Chromium Remove"
             }
         ],
         "menus": {
