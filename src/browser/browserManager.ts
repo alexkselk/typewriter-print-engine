@@ -32,13 +32,45 @@ export class BrowserManager {
         return this.installPromise;
     }
 
+    private getHeadlessShellPath(): string {
+        const browserPath = chromium.executablePath();
+
+        const browserDirectory = path.dirname(
+            path.dirname(browserPath)
+        );
+
+        return path.join(
+            browserDirectory,
+            '..',
+            'chromium_headless_shell-' +
+                this.getBrowserRevision(),
+            'chrome-headless-shell-win64',
+            'chrome-headless-shell.exe'
+        );
+    }
+
+    private getBrowserRevision(): string {
+        const browserPath = chromium.executablePath();
+        const match = browserPath.match(/chromium-(\d+)/);
+
+        if (!match) {
+            throw new Error(
+                `Cannot determine Playwright Chromium revision from: ${browserPath}`
+            );
+        }
+
+        return match[1];
+    }
+
     private async install(): Promise<string> {
         this.status = 'checking';
 
         try {
-            if (await this.verifyBrowser()) {
+            const executablePath = this.getHeadlessShellPath();
+
+            if (await this.verifyBrowser(executablePath)) {
                 this.status = 'ready';
-                return chromium.executablePath();
+                return executablePath;
             }
 
             this.status = 'downloading';
@@ -46,31 +78,49 @@ export class BrowserManager {
 
             this.status = 'verifying';
 
-            if (!(await this.verifyBrowser())) {
+            if (!(await this.verifyBrowser(executablePath))) {
                 throw new Error(
-                    'Chromium was downloaded but could not be launched.'
+                    'Chromium Headless Shell was downloaded but could not be launched.'
                 );
             }
 
             this.status = 'ready';
-            return chromium.executablePath();
+            return executablePath;
         } catch (error) {
             this.status = 'failed';
             throw error;
         }
     }
 
-    private async verifyBrowser(): Promise<boolean> {
-        try {
-            await fs.access(chromium.executablePath());
+    private async verifyBrowser(
+        executablePath: string
+    ): Promise<boolean> {
+        let browser;
 
-            const browser = await chromium.launch({
-                headless: true
+        try {
+            await fs.access(executablePath);
+
+            browser = await chromium.launch({
+                headless: true,
+                executablePath
             });
 
             await browser.close();
+
             return true;
-        } catch {
+        } catch (error) {
+            const message = error instanceof Error
+                ? error.stack ?? error.message
+                : String(error);
+
+            process.stderr.write(
+                `\n[Chromium Headless Shell verification error]\n${message}\n\n`
+            );
+
+            if (browser) {
+                await browser.close().catch(() => undefined);
+            }
+
             return false;
         }
     }
@@ -92,37 +142,29 @@ export class BrowserManager {
                     cliPath,
                     'install',
                     'chromium',
-                    '--only-shell',
-                    '--no-progress'
+                    '--only-shell'
                 ],
                 {
                     cwd: process.cwd(),
                     env: process.env,
                     windowsHide: true,
-                    stdio: ['ignore', 'pipe', 'pipe']
+                    stdio: 'inherit'
                 }
             );
 
-            child.stdout?.on('data', data => {
-                process.stdout.write(`[Chromium] ${data}`);
-            });
-
-            child.stderr?.on('data', data => {
-                process.stderr.write(`[Chromium] ${data}`);
-            });
-
             child.once('error', reject);
 
-            child.once('exit', code => {
+            child.once('exit', (code, signal) => {
                 if (code === 0) {
                     resolve();
-                } else {
-                    reject(
-                        new Error(
-                            `Chromium installation failed. Exit code: ${code}`
-                        )
-                    );
+                    return;
                 }
+
+                reject(
+                    new Error(
+                        `Chromium installation failed. Exit code: ${code}, signal: ${signal}`
+                    )
+                );
             });
         });
     }
