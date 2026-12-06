@@ -1,4 +1,5 @@
 
+import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
 
@@ -15,6 +16,8 @@ import {
     PlainTextRenderer,
     RenderedDocument
 } from '../renderers/plainTextRenderer';
+
+import { MarkdownRenderer } from '../renderers/markdownRenderer';
 
 type WorkerRequest =
     | {
@@ -34,12 +37,16 @@ interface WorkerResponse {
 
 export class PrintPipeline {
     private readonly renderer = new PlainTextRenderer();
+    private readonly markdownRenderer = new MarkdownRenderer();
 
     private readonly renderedDocuments =
         new Map<string, RenderedDocument>();
 
     private readonly printRequests =
         new Map<string, PrintRequest>();
+
+    private readonly temporaryDirectories =
+        new Map<string, string>();
 
     constructor(
         private readonly jobManager: JobManager,
@@ -100,6 +107,42 @@ export class PrintPipeline {
                     paperSize: job.printOptions.paperSize,
                     colorMode: job.printOptions.colorMode
                 });
+            } else if (document.format === 'markdown') {
+                if (typeof document.content !== 'string') {
+                    throw new Error(
+                        'Markdown document content is missing.'
+                    );
+                }
+
+                const chromiumExecutablePath =
+                    await this.runtimeManager.ensure('chromium');
+
+                const rendered = await this.markdownRenderer.render({
+                    content: document.content,
+                    executablePath: chromiumExecutablePath,
+                    sourceDirectory: document.sourceDirectory,
+                    paperSize: job.printOptions.paperSize,
+                    orientation: job.printOptions.orientation
+                });
+
+                this.temporaryDirectories.set(
+                    jobId,
+                    rendered.temporaryDirectory
+                );
+
+                const pdfiumDllPath =
+                    await this.runtimeManager.ensure('pdfium');
+
+                this.printRequests.set(jobId, {
+                    format: 'pdf',
+                    filePath: rendered.pdfPath,
+                    pdfiumDllPath,
+                    printerName: job.printOptions.printerName,
+                    copies: job.printOptions.copies,
+                    orientation: job.printOptions.orientation,
+                    paperSize: job.printOptions.paperSize,
+                    colorMode: job.printOptions.colorMode
+                });
             } else {
                 if (typeof document.content !== 'string') {
                     throw new Error(
@@ -126,6 +169,8 @@ export class PrintPipeline {
 
             return this.jobManager.transition(jobId, 'ready');
         } catch (error) {
+            await this.cleanupTemporaryDirectory(jobId);
+
             const currentJob = this.jobManager.get(jobId);
 
             if (
@@ -224,7 +269,29 @@ export class PrintPipeline {
         } finally {
             this.printRequests.delete(jobId);
             this.renderedDocuments.delete(jobId);
+            await this.cleanupTemporaryDirectory(jobId);
         }
+    }
+
+    private async cleanupTemporaryDirectory(
+        jobId: string
+    ): Promise<void> {
+        const directory = this.temporaryDirectories.get(jobId);
+
+        if (!directory) {
+            return;
+        }
+
+        this.temporaryDirectories.delete(jobId);
+
+        await fs.rm(directory, {
+            recursive: true,
+            force: true
+        }).catch(error => {
+            process.stderr.write(
+                `Could not remove temporary print directory: ${String(error)}\n`
+            );
+        });
     }
 
     private runWorker(

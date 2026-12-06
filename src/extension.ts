@@ -578,6 +578,56 @@ async function getPrintSettings(
     });
 }
 
+async function printPdfFile(pdfUri: vscode.Uri): Promise<void> {
+    if (path.extname(pdfUri.fsPath).toLowerCase() !== '.pdf') {
+        throw new Error('Selected file is not a PDF document.');
+    }
+
+    if (pdfUri.scheme !== 'file') {
+        throw new Error(
+            'PDF printing currently requires a local file.'
+        );
+    }
+
+    const settings = await getPrintSettings(
+        path.basename(pdfUri.fsPath),
+        'pdf'
+    );
+
+    if (!settings) {
+        return;
+    }
+
+    await submitPrintJob(
+        {
+            format: 'pdf',
+            filePath: path.resolve(pdfUri.fsPath)
+        },
+        settings
+    );
+}
+
+function getActivePdfUri(): vscode.Uri | undefined {
+    const activeTab =
+        vscode.window.tabGroups.activeTabGroup.activeTab;
+
+    const input = activeTab?.input as
+        | { uri?: vscode.Uri }
+        | undefined;
+
+    const uri = input?.uri;
+
+    if (!uri || typeof uri.fsPath !== 'string') {
+        return undefined;
+    }
+
+    if (path.extname(uri.fsPath).toLowerCase() !== '.pdf') {
+        return undefined;
+    }
+
+    return uri;
+}
+
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('TypeWriter Print');
 
@@ -601,25 +651,34 @@ export function activate(context: vscode.ExtensionContext): void {
     const printCommand = vscode.commands.registerCommand(
         'typewriter-print.print',
         async () => {
-            const editor = vscode.window.activeTextEditor;
-
-            if (!editor) {
-                vscode.window.showWarningMessage(
-                    'Open a text document before printing.'
-                );
-                return;
-            }
-
-            const content = editor.document.getText();
-
-            if (!content.trim()) {
-                vscode.window.showWarningMessage(
-                    'The document is empty.'
-                );
-                return;
-            }
-
             try {
+                // A custom PDF editor has no activeTextEditor.
+                // Its document URI is available from the active tab input.
+                const pdfUri = getActivePdfUri();
+
+                if (pdfUri) {
+                    await printPdfFile(pdfUri);
+                    return;
+                }
+
+                const editor = vscode.window.activeTextEditor;
+
+                if (!editor) {
+                    vscode.window.showWarningMessage(
+                        'Open a text or PDF document before printing.'
+                    );
+                    return;
+                }
+
+                const content = editor.document.getText();
+
+                if (!content.trim()) {
+                    vscode.window.showWarningMessage(
+                        'The document is empty.'
+                    );
+                    return;
+                }
+
                 const settings = await getPrintSettings(
                     path.basename(
                         editor.document.fileName || 'Untitled'
@@ -674,26 +733,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     pdfUri = selected[0];
                 }
 
-                if (path.extname(pdfUri.fsPath).toLowerCase() !== '.pdf') {
-                    throw new Error('Selected file is not a PDF document.');
-                }
-
-                const settings = await getPrintSettings(
-                    path.basename(pdfUri.fsPath),
-                    'pdf'
-                );
-
-                if (!settings) {
-                    return;
-                }
-
-                await submitPrintJob(
-                    {
-                        format: 'pdf',
-                        filePath: path.resolve(pdfUri.fsPath)
-                    },
-                    settings
-                );
+                await printPdfFile(pdfUri);
             } catch (error) {
                 const message = getErrorMessage(error);
 

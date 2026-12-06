@@ -74,27 +74,23 @@ export function showPrintDialog(
                     <span class="radio-content">
                         <span class="radio-title">Исходный текст Markdown</span>
                         <span class="radio-description">
-                            Напечатать содержимое файла как обычный текст:
-                            с заголовками, разметкой, ссылками и исходным форматированием Markdown.
+                            Напечатать содержимое файла как обычный текст,
+                            сохранив исходную разметку Markdown.
                         </span>
                     </span>
                 </label>
 
-                <label class="radio-card disabled">
+                <label class="radio-card">
                     <input
                         type="radio"
                         name="renderer"
                         value="markdown-rendered"
-                        disabled
                     >
                     <span class="radio-content">
-                        <span class="radio-title">
-                            Отформатированный Markdown
-                            <span class="soon">Скоро</span>
-                        </span>
+                        <span class="radio-title">Отформатированный Markdown</span>
                         <span class="radio-description">
-                            Напечатать документ в том виде, в котором он отображается
-                            в предварительном просмотре VS Code.
+                            Заголовки, таблицы, списки, блоки кода,
+                            изображения и математические формулы.
                         </span>
                     </span>
                 </label>
@@ -163,7 +159,8 @@ export function showPrintDialog(
                         font-weight: 600;
                     }
 
-                    select, input[type="number"] {
+                    select,
+                    input[type="number"] {
                         box-sizing: border-box;
                         width: 100%;
                         padding: 7px 9px;
@@ -221,21 +218,6 @@ export function showPrintDialog(
                     .radio-description {
                         color: var(--vscode-descriptionForeground);
                         line-height: 1.45;
-                    }
-
-                    .radio-card.disabled {
-                        cursor: not-allowed;
-                        opacity: 0.55;
-                    }
-
-                    .soon {
-                        margin-left: 7px;
-                        padding: 2px 6px;
-                        border-radius: 3px;
-                        background: var(--vscode-badge-background);
-                        color: var(--vscode-badge-foreground);
-                        font-size: 11px;
-                        font-weight: normal;
                     }
 
                     .row {
@@ -455,11 +437,16 @@ export function showPrintDialog(
                 return;
             }
 
-            const expectedRenderer = isPdf
-                ? 'pdf-native'
-                : 'plain-text';
+            const allowedRenderers = isPdf
+                ? ['pdf-native']
+                : isMarkdown
+                    ? ['plain-text', 'markdown-rendered']
+                    : ['plain-text'];
 
-            if (message.rendererId !== expectedRenderer) {
+            if (
+                typeof message.rendererId !== 'string' ||
+                !allowedRenderers.includes(message.rendererId)
+            ) {
                 return;
             }
 
@@ -490,7 +477,7 @@ export function showPrintDialog(
                 printerName: typeof message.printerName === 'string'
                     ? message.printerName || undefined
                     : undefined,
-                rendererId: expectedRenderer,
+                rendererId: message.rendererId,
                 copies,
                 paperSize: message.paperSize,
                 orientation: message.orientation,

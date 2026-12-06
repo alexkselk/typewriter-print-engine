@@ -11,12 +11,13 @@ export type JobStatus =
     | 'cancelled'
     | 'failed';
 
-export type DocumentFormat = 'text' | 'pdf';
+export type DocumentFormat = 'text' | 'pdf' | 'markdown';
 
 export interface JobDocument {
     content?: string;
     format: DocumentFormat;
     filePath?: string;
+    sourceDirectory?: string;
 }
 
 export interface PrintOptions {
@@ -210,19 +211,26 @@ export class JobManager {
 
         const document = input.document;
 
-        if (document.format !== 'text' && document.format !== 'pdf') {
+        if (
+            document.format !== 'text' &&
+            document.format !== 'pdf' &&
+            document.format !== 'markdown'
+        ) {
             throw new Error(
                 `Unsupported document format: ${document.format}`
             );
         }
 
-        if (document.format === 'text') {
+        if (
+            document.format === 'text' ||
+            document.format === 'markdown'
+        ) {
             if (
                 typeof document.content !== 'string' ||
                 document.content.length === 0
             ) {
                 throw new Error(
-                    'Text document content must be a non-empty string.'
+                    `${document.format} document content must be a non-empty string.`
                 );
             }
         }
@@ -240,6 +248,19 @@ export class JobManager {
             if (!require('path').isAbsolute(document.filePath)) {
                 throw new Error('PDF file path must be absolute.');
             }
+        }
+
+        if (
+            document.sourceDirectory !== undefined &&
+            (
+                typeof document.sourceDirectory !== 'string' ||
+                document.sourceDirectory.trim().length === 0 ||
+                !require('path').isAbsolute(document.sourceDirectory)
+            )
+        ) {
+            throw new Error(
+                'Document source directory must be an absolute path.'
+            );
         }
 
         const options = input.printOptions;
