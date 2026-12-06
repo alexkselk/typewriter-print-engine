@@ -14,8 +14,18 @@ import {
     RenderedDocument
 } from '../renderers/plainTextRenderer';
 
+type WorkerRequest =
+    | {
+        operation: 'listPrinters';
+    }
+    | {
+        operation: 'print';
+        request: PrintRequest;
+    };
+
 interface WorkerResponse {
     success: boolean;
+    printers?: PrinterInfo[];
     result?: PrintResult;
     error?: string;
 }
@@ -29,8 +39,16 @@ export class PrintPipeline {
         private readonly printAdapter: PrintAdapter
     ) {}
 
-    listPrinters(): PrinterInfo[] {
-        return this.printAdapter.listPrinters();
+    async listPrinters(): Promise<PrinterInfo[]> {
+        const response = await this.runWorker({
+            operation: 'listPrinters'
+        });
+
+        if (!response.printers) {
+            throw new Error('Unable to retrieve printers.');
+        }
+
+        return response.printers;
     }
 
     async process(jobId: string): Promise<PrintJob> {
@@ -133,14 +151,22 @@ export class PrintPipeline {
         request: PrintRequest
     ): Promise<void> {
         try {
-            const result = await this.runPrintWorker(request);
+            const response = await this.runWorker({
+                operation: 'print',
+                request
+            });
+
+            if (!response.result) {
+                throw new Error('Print worker returned no result.');
+            }
+
             const currentJob = this.jobManager.get(jobId);
 
             if (!currentJob || currentJob.status !== 'printing') {
                 return;
             }
 
-            if (result.status === 'cancelled') {
+            if (response.result.status === 'cancelled') {
                 this.jobManager.transition(jobId, 'cancelled');
                 return;
             }
@@ -162,14 +188,14 @@ export class PrintPipeline {
         }
     }
 
-    private runPrintWorker(
-        request: PrintRequest
-    ): Promise<PrintResult> {
+    private runWorker(
+        request: WorkerRequest
+    ): Promise<WorkerResponse> {
         return new Promise((resolve, reject) => {
             const worker = new Worker(
                 path.resolve(__dirname, 'printWorker.js'),
                 {
-                    workerData: { request }
+                    workerData: request
                 }
             );
 
@@ -182,11 +208,11 @@ export class PrintPipeline {
 
                 settled = true;
 
-                if (message.success && message.result) {
-                    resolve(message.result);
+                if (message.success) {
+                    resolve(message);
                 } else {
                     reject(
-                        new Error(message.error ?? 'Printing failed.')
+                        new Error(message.error ?? 'Print worker failed.')
                     );
                 }
             });

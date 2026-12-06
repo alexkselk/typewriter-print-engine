@@ -1,4 +1,3 @@
-
 export interface PrinterInfo {
     name: string;
 }
@@ -18,6 +17,6 @@ export interface PrintResult {
 }
 
 export interface PrintAdapter {
-    listPrinters(): PrinterInfo[];
-    print(request: PrintRequest): PrintResult;
+    listPrinters(): Promise<PrinterInfo[]>;
+    print(request: PrintRequest): Promise<PrintResult>;
 }

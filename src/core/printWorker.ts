@@ -1,34 +1,54 @@
 
 import { parentPort, workerData } from 'worker_threads';
 import { createPrintAdapter } from '../platform';
-import { PrintRequest, PrintResult } from '../platform/printAdapter';
+import {
+    PrintRequest,
+    PrintResult,
+    PrinterInfo
+} from '../platform/printAdapter';
 
-interface WorkerRequest {
-    request: PrintRequest;
-}
+type WorkerRequest =
+    | {
+        operation: 'listPrinters';
+    }
+    | {
+        operation: 'print';
+        request: PrintRequest;
+    };
 
 interface WorkerResponse {
     success: boolean;
+    printers?: PrinterInfo[];
     result?: PrintResult;
     error?: string;
 }
 
-function run(): void {
-    if (!parentPort) {
+async function run(): Promise<void> {
+    const port = parentPort;
+
+    if (!port) {
         throw new Error('Print worker requires a parent port.');
     }
 
     try {
-        const { request } = workerData as WorkerRequest;
+        const request = workerData as WorkerRequest;
         const adapter = createPrintAdapter();
-        const result = adapter.print(request);
 
-        const response: WorkerResponse = {
-            success: true,
-            result
-        };
+        let response: WorkerResponse;
 
-        parentPort.postMessage(response);
+        if (request.operation === 'listPrinters') {
+            response = {
+                success: true,
+                printers: await adapter.listPrinters()
+            };
+        } else {
+            response = {
+                success: true,
+                result: await adapter.print(request.request)
+            };
+        }
+
+        port.postMessage(response);
     } catch (error) {
         const response: WorkerResponse = {
             success: false,
@@ -37,8 +57,8 @@ function run(): void {
                 : 'Unknown printing error.'
         };
 
-        parentPort.postMessage(response);
+        port.postMessage(response);
     }
 }
 
-run();
+void run();

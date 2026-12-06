@@ -68,7 +68,7 @@ function createRequestHandler(
         ) {
             try {
                 sendJson(response, 200, {
-                    printers: pipeline.listPrinters()
+                    printers: await pipeline.listPrinters()
                 });
             } catch (error) {
                 sendJson(response, 500, {

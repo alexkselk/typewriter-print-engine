@@ -12,11 +12,11 @@ import {
 } from './nativePrinter';
 
 export class WindowsPrintAdapter implements PrintAdapter {
-    listPrinters(): PrinterInfo[] {
+    async listPrinters(): Promise<PrinterInfo[]> {
         return getPrinters().map(name => ({ name }));
     }
 
-    print(request: PrintRequest): PrintResult {
+    async print(request: PrintRequest): Promise<PrintResult> {
         return printText(request.content, {
             printerName: request.printerName,
             copies: request.copies,

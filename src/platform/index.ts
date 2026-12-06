@@ -1,4 +1,3 @@
-
 import { PrintAdapter } from './printAdapter';
 import { WindowsPrintAdapter } from './windows/windowsPrintAdapter';
 
