@@ -1,36 +1,37 @@
 {
-  "name": "typewriter-print",
-  "displayName": "TypeWriter Print",
-  "description": "Native printing for VS Code",
-  "version": "0.0.1",
-  "engines": {
-    "vscode": "^1.100.0"
-  },
-  "categories": [
-    "Other"
-  ],
-  "main": "./out/extension.js",
-  "activationEvents": [
-    "onCommand:typewriter-print.print"
-  ],
-  "contributes": {
-    "commands": [
-      {
-        "command": "typewriter-print.print",
-        "title": "TypeWriter: Print"
-      }
-    ]
-  },
-  "scripts": {
-    "compile": "tsc -p .",
-    "build:native": "cross-env npm_config_msvs_version=2019 npm_config_enable_thin_lto=false npm_config_enable_lto=false npm_config_enable_pgo_use=false npm_config_enable_pgo_generate=false node-gyp rebuild",
-    "build": "npm run compile && npm run build:native"
-  },
-  "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/vscode": "^1.100.0",
-    "cross-env": "^7.0.3",
-    "node-gyp": "10.3.1",
-    "typescript": "^5.8.0"
-  }
+    "name": "typewriter-print",
+    "displayName": "TypeWriter Print",
+    "description": "Native printing for VS Code",
+    "version": "0.0.1",
+    "engines": {
+        "vscode": "^1.100.0"
+    },
+    "categories": [
+        "Other"
+    ],
+    "main": "./out/extension.js",
+    "activationEvents": [
+        "onCommand:typewriter-print.print"
+    ],
+    "contributes": {
+        "commands": [
+            {
+                "command": "typewriter-print.print",
+                "title": "TypeWriter: Print"
+            }
+        ]
+    },
+    "scripts": {
+        "compile": "tsc -p .",
+        "build:native": "cross-env npm_config_msvs_version=2019 npm_config_enable_thin_lto=false npm_config_enable_lto=false npm_config_enable_pgo_use=false npm_config_enable_pgo_generate=false node-gyp rebuild",
+        "build": "npm run compile && npm run build:native",
+        "start:engine": "node out/engine.js"
+    },
+    "devDependencies": {
+        "@types/node": "^22.0.0",
+        "@types/vscode": "^1.100.0",
+        "cross-env": "^7.0.3",
+        "node-gyp": "10.3.1",
+        "typescript": "^5.8.0"
+    }
 }

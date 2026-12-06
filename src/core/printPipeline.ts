@@ -1,0 +1,61 @@
+import { JobManager, PrintJob } from '../jobs/jobManager';
+import {
+    PlainTextRenderer,
+    RenderedDocument
+} from '../renderers/plainTextRenderer';
+
+export class PrintPipeline {
+    private readonly renderer = new PlainTextRenderer();
+    private readonly renderedDocuments = new Map<string, RenderedDocument>();
+
+    constructor(private readonly jobManager: JobManager) {}
+
+    async process(jobId: string): Promise<PrintJob> {
+        const job = this.jobManager.get(jobId);
+
+        if (!job) {
+            throw new Error(`Job not found: ${jobId}`);
+        }
+
+        try {
+            this.jobManager.transition(jobId, 'processing');
+
+            const document = this.jobManager.getDocument(jobId);
+
+            if (!document) {
+                throw new Error('Job document not found.');
+            }
+
+            this.jobManager.transition(jobId, 'rendering');
+
+            const rendered = this.renderer.render({
+                content: document.content
+            });
+
+            this.renderedDocuments.set(jobId, rendered);
+
+            return this.jobManager.transition(jobId, 'ready');
+        } catch (error) {
+            const currentJob = this.jobManager.get(jobId);
+
+            if (
+                currentJob &&
+                currentJob.status !== 'failed' &&
+                currentJob.status !== 'cancelled'
+            ) {
+                return this.jobManager.transition(jobId, 'failed', {
+                    code: 'PROCESSING_FAILED',
+                    message: error instanceof Error
+                        ? error.message
+                        : 'Unknown processing error.'
+                });
+            }
+
+            throw error;
+        }
+    }
+
+    getRenderedDocument(jobId: string): RenderedDocument | undefined {
+        return this.renderedDocuments.get(jobId);
+    }
+}
