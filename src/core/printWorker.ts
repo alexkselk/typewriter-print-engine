@@ -1,6 +1,7 @@
 
 import { parentPort, workerData } from 'worker_threads';
 import { createPrintAdapter } from '../platform';
+
 import {
     PrintRequest,
     PrintResult,
@@ -27,7 +28,9 @@ async function run(): Promise<void> {
     const port = parentPort;
 
     if (!port) {
-        throw new Error('Print worker requires a parent port.');
+        throw new Error(
+            'Print worker requires a parent port.'
+        );
     }
 
     try {

@@ -1,9 +1,15 @@
+
 export interface PrinterInfo {
     name: string;
 }
 
 export interface PrintRequest {
-    content: string;
+    format: 'text' | 'pdf';
+
+    content?: string;
+    filePath?: string;
+    pdfiumDllPath?: string;
+
     printerName?: string;
     copies?: number;
     orientation?: 'portrait' | 'landscape';

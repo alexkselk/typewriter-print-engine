@@ -31,7 +31,10 @@ export class PrintEngine {
         this.runtimeManager.register(new ChromiumRuntime());
         this.runtimeManager.register(new PdfiumRuntime());
 
-        this.pipeline = new PrintPipeline(this.jobManager);
+        this.pipeline = new PrintPipeline(
+            this.jobManager,
+            this.runtimeManager
+        );
     }
 
     async start(): Promise<{ host: string; port: number }> {

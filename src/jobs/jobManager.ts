@@ -11,11 +11,12 @@ export type JobStatus =
     | 'cancelled'
     | 'failed';
 
-export type DocumentFormat = 'text';
+export type DocumentFormat = 'text' | 'pdf';
 
 export interface JobDocument {
-    content: string;
+    content?: string;
     format: DocumentFormat;
+    filePath?: string;
 }
 
 export interface PrintOptions {
@@ -115,23 +116,18 @@ export class JobManager {
     get(jobId: string): PrintJob | undefined {
         const record = this.jobs.get(jobId);
 
-        if (!record) {
-            return undefined;
-        }
-
-        return this.cloneJob(record.job);
+        return record
+            ? this.cloneJob(record.job)
+            : undefined;
     }
 
     getDocument(jobId: string): JobDocument | undefined {
         const record = this.jobs.get(jobId);
 
-        if (!record) {
-            return undefined;
-        }
-
-        return { ...record.document };
+        return record
+            ? { ...record.document }
+            : undefined;
     }
-
 
     cancel(jobId: string): PrintJob {
         const record = this.jobs.get(jobId);
@@ -149,7 +145,6 @@ export class JobManager {
         return this.transition(jobId, 'cancelled');
     }
 
-
     transition(
         jobId: string,
         nextStatus: JobStatus,
@@ -162,9 +157,8 @@ export class JobManager {
         }
 
         const currentStatus = record.job.status;
-        const allowed = ALLOWED_TRANSITIONS[currentStatus];
 
-        if (!allowed.includes(nextStatus)) {
+        if (!ALLOWED_TRANSITIONS[currentStatus].includes(nextStatus)) {
             throw new Error(
                 `Invalid job transition: ${currentStatus} -> ${nextStatus}`
             );
@@ -210,20 +204,42 @@ export class JobManager {
             throw new Error('Invalid job input.');
         }
 
-        if (!input.document || typeof input.document.content !== 'string') {
-            throw new Error('Job document content must be a string.');
+        if (!input.document || typeof input.document !== 'object') {
+            throw new Error('Invalid job document.');
         }
 
-        if (input.document.content.length === 0) {
-            throw new Error('Job document cannot be empty.');
-        }
+        const document = input.document;
 
-        const supportedFormats: DocumentFormat[] = ['text'];
-
-        if (!supportedFormats.includes(input.document.format)) {
+        if (document.format !== 'text' && document.format !== 'pdf') {
             throw new Error(
-                `Unsupported document format: ${input.document.format}`
+                `Unsupported document format: ${document.format}`
             );
+        }
+
+        if (document.format === 'text') {
+            if (
+                typeof document.content !== 'string' ||
+                document.content.length === 0
+            ) {
+                throw new Error(
+                    'Text document content must be a non-empty string.'
+                );
+            }
+        }
+
+        if (document.format === 'pdf') {
+            if (
+                typeof document.filePath !== 'string' ||
+                document.filePath.trim().length === 0
+            ) {
+                throw new Error(
+                    'PDF document requires an absolute file path.'
+                );
+            }
+
+            if (!require('path').isAbsolute(document.filePath)) {
+                throw new Error('PDF file path must be absolute.');
+            }
         }
 
         const options = input.printOptions;
@@ -252,7 +268,9 @@ export class JobManager {
                 options.copies > 32767
             )
         ) {
-            throw new Error('Copies must be an integer between 1 and 32767.');
+            throw new Error(
+                'Copies must be an integer between 1 and 32767.'
+            );
         }
 
         if (

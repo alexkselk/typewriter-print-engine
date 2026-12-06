@@ -15,6 +15,7 @@
     "activationEvents": [
         "onStartupFinished",
         "onCommand:typewriter-print.print",
+        "onCommand:typewriter-print.printPdf",
         "onCommand:typewriter-print.installChromium",
         "onCommand:typewriter-print.removeChromium"
     ],
@@ -24,6 +25,10 @@
                 "command": "typewriter-print.print",
                 "title": "Print",
                 "icon": "resources/printer.svg"
+            },
+            {
+                "command": "typewriter-print.printPdf",
+                "title": "TypeWriter Print: Print PDF"
             },
             {
                 "command": "typewriter-print.installChromium",
@@ -38,6 +43,13 @@
             "editor/title": [
                 {
                     "command": "typewriter-print.print",
+                    "group": "navigation"
+                }
+            ],
+            "explorer/context": [
+                {
+                    "command": "typewriter-print.printPdf",
+                    "when": "resourceExtname == .pdf",
                     "group": "navigation"
                 }
             ]

@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as http from 'http';
 import * as path from 'path';
 import { spawn, ChildProcess } from 'child_process';
-import { showPrintDialog } from './ui/printDialog';
+import { showPrintDialog, PrintDialogResult } from './ui/printDialog';
 
 interface PrintJob {
     id: string;
@@ -34,6 +34,12 @@ interface RuntimeOperationResult {
     done: true;
     value?: unknown;
     error?: unknown;
+}
+
+interface PrintDocument {
+    format: 'text' | 'pdf';
+    content?: string;
+    filePath?: string;
 }
 
 class EngineController {
@@ -315,7 +321,6 @@ async function runRuntimeOperation(
     const endpoint =
         `/api/v1/runtime/${encodeURIComponent(componentId)}`;
 
-    // Запускаем операцию отдельно, чтобы параллельно читать прогресс.
     const operation: Promise<RuntimeOperationResult> =
         engine.request<unknown>(
             method,
@@ -415,8 +420,6 @@ async function runRuntimeOperation(
                 const artifact = current.artifact || current.stage;
                 const percent = current.percent;
 
-                // Новый файл — закрываем старое уведомление
-                // и открываем новое с полосой от нуля.
                 if (artifact !== currentArtifact) {
                     openNotification(artifact, percent);
                     continue;
@@ -486,6 +489,95 @@ async function removeChromium(): Promise<void> {
     );
 }
 
+async function submitPrintJob(
+    document: PrintDocument,
+    settings: PrintDialogResult
+): Promise<void> {
+    if (!engine) {
+        throw new Error('Print Engine is not initialized.');
+    }
+
+    await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: 'TypeWriter Print',
+            cancellable: false
+        },
+        async () => {
+            const created = await engine!.request<PrintJob>(
+                'POST',
+                '/api/v1/jobs',
+                {
+                    document,
+                    rendererId: settings.rendererId,
+                    printOptions: {
+                        printerName: settings.printerName,
+                        copies: settings.copies,
+                        paperSize: settings.paperSize,
+                        orientation: settings.orientation,
+                        colorMode: settings.colorMode
+                    }
+                }
+            );
+
+            const ready = await engine!.waitForStatus(
+                created.id,
+                ['ready'],
+                10 * 60 * 1000
+            );
+
+            if (ready.status !== 'ready') {
+                throw new Error(
+                    `Document is not ready: ${ready.status}`
+                );
+            }
+
+            await engine!.request<PrintJob>(
+                'POST',
+                `/api/v1/jobs/${encodeURIComponent(created.id)}/print`,
+                {}
+            );
+
+            const result = await engine!.waitForStatus(
+                created.id,
+                ['completed', 'cancelled'],
+                10 * 60 * 1000
+            );
+
+            if (result.status === 'cancelled') {
+                vscode.window.showWarningMessage(
+                    'Printing was cancelled.'
+                );
+                return;
+            }
+
+            vscode.window.showInformationMessage(
+                'TypeWriter Print: document sent to printer.'
+            );
+        }
+    );
+}
+
+async function getPrintSettings(
+    fileName: string,
+    languageId: string
+): Promise<PrintDialogResult | undefined> {
+    if (!engine) {
+        throw new Error('Print Engine is not initialized.');
+    }
+
+    const printerResponse = await engine.request<PrinterResponse>(
+        'GET',
+        '/api/v1/printers'
+    );
+
+    return showPrintDialog({
+        fileName,
+        languageId,
+        printers: printerResponse.printers.map(printer => printer.name)
+    });
+}
+
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('TypeWriter Print');
 
@@ -513,7 +605,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
             if (!editor) {
                 vscode.window.showWarningMessage(
-                    'Open a document before printing.'
+                    'Open a text document before printing.'
                 );
                 return;
             }
@@ -528,91 +620,84 @@ export function activate(context: vscode.ExtensionContext): void {
             }
 
             try {
-                const printerResponse = await engine!.request<PrinterResponse>(
-                    'GET',
-                    '/api/v1/printers'
-                );
-
-                const settings = await showPrintDialog({
-                    fileName: path.basename(
+                const settings = await getPrintSettings(
+                    path.basename(
                         editor.document.fileName || 'Untitled'
                     ),
-                    languageId: editor.document.languageId,
-                    printers: printerResponse.printers.map(
-                        printer => printer.name
-                    )
-                });
+                    editor.document.languageId
+                );
 
                 if (!settings) {
                     return;
                 }
 
-                await vscode.window.withProgress(
+                await submitPrintJob(
                     {
-                        location: vscode.ProgressLocation.Notification,
-                        title: 'TypeWriter Print',
-                        cancellable: false
+                        format: 'text',
+                        content
                     },
-                    async () => {
-                        const created = await engine!.request<PrintJob>(
-                            'POST',
-                            '/api/v1/jobs',
-                            {
-                                document: {
-                                    content,
-                                    format: 'text'
-                                },
-                                rendererId: settings.rendererId,
-                                printOptions: {
-                                    printerName: settings.printerName,
-                                    copies: settings.copies,
-                                    paperSize: settings.paperSize,
-                                    orientation: settings.orientation,
-                                    colorMode: settings.colorMode
-                                }
-                            }
-                        );
-
-                        const ready = await engine!.waitForStatus(
-                            created.id,
-                            ['ready'],
-                            30000
-                        );
-
-                        if (ready.status !== 'ready') {
-                            throw new Error(
-                                `Document is not ready: ${ready.status}`
-                            );
-                        }
-
-                        await engine!.request<PrintJob>(
-                            'POST',
-                            `/api/v1/jobs/${encodeURIComponent(created.id)}/print`,
-                            {}
-                        );
-
-                        const result = await engine!.waitForStatus(
-                            created.id,
-                            ['completed', 'cancelled'],
-                            120000
-                        );
-
-                        if (result.status === 'cancelled') {
-                            vscode.window.showWarningMessage(
-                                'Printing was cancelled.'
-                            );
-                            return;
-                        }
-
-                        vscode.window.showInformationMessage(
-                            'TypeWriter Print: document sent to printer.'
-                        );
-                    }
+                    settings
                 );
             } catch (error) {
                 const message = getErrorMessage(error);
 
                 output.appendLine(`Print failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
+        }
+    );
+
+    const printPdfCommand = vscode.commands.registerCommand(
+        'typewriter-print.printPdf',
+        async (resource?: vscode.Uri) => {
+            try {
+                let pdfUri = resource;
+
+                if (!pdfUri) {
+                    const selected = await vscode.window.showOpenDialog({
+                        canSelectFiles: true,
+                        canSelectFolders: false,
+                        canSelectMany: false,
+                        openLabel: 'Выбрать PDF для печати',
+                        filters: {
+                            PDF: ['pdf']
+                        }
+                    });
+
+                    if (!selected || selected.length === 0) {
+                        return;
+                    }
+
+                    pdfUri = selected[0];
+                }
+
+                if (path.extname(pdfUri.fsPath).toLowerCase() !== '.pdf') {
+                    throw new Error('Selected file is not a PDF document.');
+                }
+
+                const settings = await getPrintSettings(
+                    path.basename(pdfUri.fsPath),
+                    'pdf'
+                );
+
+                if (!settings) {
+                    return;
+                }
+
+                await submitPrintJob(
+                    {
+                        format: 'pdf',
+                        filePath: path.resolve(pdfUri.fsPath)
+                    },
+                    settings
+                );
+            } catch (error) {
+                const message = getErrorMessage(error);
+
+                output.appendLine(`PDF print failed: ${message}`);
 
                 vscode.window.showErrorMessage(
                     `TypeWriter Print: ${message}`
@@ -657,6 +742,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     context.subscriptions.push(
         printCommand,
+        printPdfCommand,
         installChromiumCommand,
         removeChromiumCommand
     );

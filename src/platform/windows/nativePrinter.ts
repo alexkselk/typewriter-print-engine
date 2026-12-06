@@ -38,6 +38,12 @@ interface NativeAddon {
         pdfiumDllPath: string,
         pdfPath: string
     ): NativePdfInspection;
+
+    printPdf(
+        pdfiumDllPath: string,
+        pdfPath: string,
+        options?: NativePrintOptions
+    ): NativePrintResult;
 }
 
 let nativeAddon: NativeAddon | undefined;
@@ -65,11 +71,9 @@ export function printText(
 ): NativePrintResult {
     const addon = getNativeAddon();
 
-    if (!options) {
-        return addon.printText(content);
-    }
-
-    return addon.printText(content, options);
+    return options
+        ? addon.printText(content, options)
+        : addon.printText(content);
 }
 
 export function inspectPdf(
@@ -79,5 +83,17 @@ export function inspectPdf(
     return getNativeAddon().inspectPdf(
         path.resolve(pdfiumDllPath),
         path.resolve(pdfPath)
+    );
+}
+
+export function printPdf(
+    pdfiumDllPath: string,
+    pdfPath: string,
+    options?: NativePrintOptions
+): NativePrintResult {
+    return getNativeAddon().printPdf(
+        path.resolve(pdfiumDllPath),
+        path.resolve(pdfPath),
+        options
     );
 }

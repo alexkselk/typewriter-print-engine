@@ -3,12 +3,14 @@ import * as path from 'path';
 import { Worker } from 'worker_threads';
 
 import { JobManager, PrintJob } from '../jobs/jobManager';
+import { RuntimeManager } from '../runtime/runtimeManager';
+
 import {
-    PrintAdapter,
     PrintRequest,
     PrintResult,
     PrinterInfo
 } from '../platform/printAdapter';
+
 import {
     PlainTextRenderer,
     RenderedDocument
@@ -32,11 +34,17 @@ interface WorkerResponse {
 
 export class PrintPipeline {
     private readonly renderer = new PlainTextRenderer();
-    private readonly renderedDocuments = new Map<string, RenderedDocument>();
+
+    private readonly renderedDocuments =
+        new Map<string, RenderedDocument>();
+
+    private readonly printRequests =
+        new Map<string, PrintRequest>();
 
     constructor(
-        private readonly jobManager: JobManager
-    ) { }
+        private readonly jobManager: JobManager,
+        private readonly runtimeManager: RuntimeManager
+    ) {}
 
     async listPrinters(): Promise<PrinterInfo[]> {
         const response = await this.runWorker({
@@ -66,19 +74,55 @@ export class PrintPipeline {
                 throw new Error('Job document not found.');
             }
 
-            if (document.format !== 'text') {
-                throw new Error(
-                    `Unsupported format for Plain Text Renderer: ${document.format}`
-                );
-            }
-
             this.jobManager.transition(jobId, 'rendering');
 
-            const rendered = this.renderer.render({
-                content: document.content
-            });
+            if (document.format === 'pdf') {
+                if (!document.filePath) {
+                    throw new Error(
+                        'PDF document does not contain a file path.'
+                    );
+                }
 
-            this.renderedDocuments.set(jobId, rendered);
+                const absolutePdfPath = path.resolve(
+                    document.filePath
+                );
+
+                const pdfiumDllPath =
+                    await this.runtimeManager.ensure('pdfium');
+
+                this.printRequests.set(jobId, {
+                    format: 'pdf',
+                    filePath: absolutePdfPath,
+                    pdfiumDllPath,
+                    printerName: job.printOptions.printerName,
+                    copies: job.printOptions.copies,
+                    orientation: job.printOptions.orientation,
+                    paperSize: job.printOptions.paperSize,
+                    colorMode: job.printOptions.colorMode
+                });
+            } else {
+                if (typeof document.content !== 'string') {
+                    throw new Error(
+                        'Text document content is missing.'
+                    );
+                }
+
+                const rendered = this.renderer.render({
+                    content: document.content
+                });
+
+                this.renderedDocuments.set(jobId, rendered);
+
+                this.printRequests.set(jobId, {
+                    format: 'text',
+                    content: rendered.content.toString('utf8'),
+                    printerName: job.printOptions.printerName,
+                    copies: job.printOptions.copies,
+                    orientation: job.printOptions.orientation,
+                    paperSize: job.printOptions.paperSize,
+                    colorMode: job.printOptions.colorMode
+                });
+            }
 
             return this.jobManager.transition(jobId, 'ready');
         } catch (error) {
@@ -116,24 +160,15 @@ export class PrintPipeline {
 
         if (job.printOptions.pageRange) {
             throw new Error(
-                'Page range is not supported by the current Windows text backend.'
+                'Page range is not supported by the current print backend.'
             );
         }
 
-        const rendered = this.renderedDocuments.get(jobId);
+        const request = this.printRequests.get(jobId);
 
-        if (!rendered) {
-            throw new Error('Rendered document not found.');
+        if (!request) {
+            throw new Error('Prepared print request not found.');
         }
-
-        const request: PrintRequest = {
-            content: rendered.content.toString('utf8'),
-            printerName: job.printOptions.printerName,
-            copies: job.printOptions.copies,
-            orientation: job.printOptions.orientation,
-            paperSize: job.printOptions.paperSize,
-            colorMode: job.printOptions.colorMode
-        };
 
         const printingJob = this.jobManager.transition(
             jobId,
@@ -156,7 +191,9 @@ export class PrintPipeline {
             });
 
             if (!response.result) {
-                throw new Error('Print worker returned no result.');
+                throw new Error(
+                    'Print worker returned no result.'
+                );
             }
 
             const currentJob = this.jobManager.get(jobId);
@@ -184,6 +221,9 @@ export class PrintPipeline {
                     ? error.message
                     : 'Unknown printing error.'
             });
+        } finally {
+            this.printRequests.delete(jobId);
+            this.renderedDocuments.delete(jobId);
         }
     }
 
@@ -211,7 +251,9 @@ export class PrintPipeline {
                     resolve(message);
                 } else {
                     reject(
-                        new Error(message.error ?? 'Print worker failed.')
+                        new Error(
+                            message.error ?? 'Print worker failed.'
+                        )
                     );
                 }
             });
@@ -241,7 +283,9 @@ export class PrintPipeline {
         });
     }
 
-    getRenderedDocument(jobId: string): RenderedDocument | undefined {
+    getRenderedDocument(
+        jobId: string
+    ): RenderedDocument | undefined {
         return this.renderedDocuments.get(jobId);
     }
 }

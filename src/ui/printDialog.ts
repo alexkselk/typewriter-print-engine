@@ -33,6 +33,7 @@ export function showPrintDialog(
 
         const nonce = randomBytes(16).toString('hex');
         const isMarkdown = options.languageId === 'markdown';
+        const isPdf = options.languageId === 'pdf';
 
         const printerOptions = [
             '<option value="">Принтер по умолчанию</option>',
@@ -41,8 +42,28 @@ export function showPrintDialog(
             )
         ].join('');
 
-        const rendererOptions = isMarkdown
-            ? `
+        let rendererOptions: string;
+
+        if (isPdf) {
+            rendererOptions = `
+                <label class="radio-card">
+                    <input
+                        type="radio"
+                        name="renderer"
+                        value="pdf-native"
+                        checked
+                    >
+                    <span class="radio-content">
+                        <span class="radio-title">Печать PDF</span>
+                        <span class="radio-description">
+                            Передать исходный PDF непосредственно в Native Addon.
+                            Страницы и оформление документа сохраняются.
+                        </span>
+                    </span>
+                </label>
+            `;
+        } else if (isMarkdown) {
+            rendererOptions = `
                 <label class="radio-card">
                     <input
                         type="radio"
@@ -77,8 +98,9 @@ export function showPrintDialog(
                         </span>
                     </span>
                 </label>
-            `
-            : `
+            `;
+        } else {
+            rendererOptions = `
                 <label class="radio-card">
                     <input
                         type="radio"
@@ -95,6 +117,7 @@ export function showPrintDialog(
                     </span>
                 </label>
             `;
+        }
 
         panel.webview.html = `
             <!DOCTYPE html>
@@ -432,7 +455,11 @@ export function showPrintDialog(
                 return;
             }
 
-            if (message.rendererId !== 'plain-text') {
+            const expectedRenderer = isPdf
+                ? 'pdf-native'
+                : 'plain-text';
+
+            if (message.rendererId !== expectedRenderer) {
                 return;
             }
 
@@ -463,7 +490,7 @@ export function showPrintDialog(
                 printerName: typeof message.printerName === 'string'
                     ? message.printerName || undefined
                     : undefined,
-                rendererId: 'plain-text',
+                rendererId: expectedRenderer,
                 copies,
                 paperSize: message.paperSize,
                 orientation: message.orientation,
