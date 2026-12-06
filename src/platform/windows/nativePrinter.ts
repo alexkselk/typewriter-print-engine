@@ -14,12 +14,30 @@ export interface NativePrintResult {
     pagesPrinted: number;
 }
 
+export interface NativePdfPageInfo {
+    number: number;
+    width: number;
+    height: number;
+}
+
+export interface NativePdfInspection {
+    loaded: true;
+    pageCount: number;
+    pages: NativePdfPageInfo[];
+}
+
 interface NativeAddon {
     getPrinters(): string[];
+
     printText(
         content: string,
         options?: NativePrintOptions
     ): NativePrintResult;
+
+    inspectPdf(
+        pdfiumDllPath: string,
+        pdfPath: string
+    ): NativePdfInspection;
 }
 
 let nativeAddon: NativeAddon | undefined;
@@ -52,4 +70,14 @@ export function printText(
     }
 
     return addon.printText(content, options);
+}
+
+export function inspectPdf(
+    pdfiumDllPath: string,
+    pdfPath: string
+): NativePdfInspection {
+    return getNativeAddon().inspectPdf(
+        path.resolve(pdfiumDllPath),
+        path.resolve(pdfPath)
+    );
 }

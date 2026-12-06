@@ -53,7 +53,8 @@
         "browser:install": "npm run compile && node out/browser/installBrowser.js",
         "browser:remove": "npm run compile && node out/browser/removeBrowser.js",
         "pdfium:install": "npm run compile && node out/pdfium/installPdfium.js",
-        "pdfium:remove": "npm run compile && node out/pdfium/removePdfium.js"
+        "pdfium:remove": "npm run compile && node out/pdfium/removePdfium.js",
+        "pdfium:inspect": "npm run compile && node out/pdfium/inspectPdf.js"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",

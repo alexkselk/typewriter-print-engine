@@ -5,6 +5,8 @@
 
 #include <climits>
 #include <cmath>
+#include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,6 +27,45 @@ struct PrintOptions {
     bool hasColorMode = false;
     std::wstring colorMode;
 };
+
+using PdfiumInitLibraryFn = void (WINAPI*)();
+
+struct PdfiumLibraryConfig {
+    int version;
+    const char** userFontPaths;
+    void* isolate;
+    unsigned int v8EmbedderSlot;
+};
+
+using PdfiumInitLibraryWithConfigFn =
+    void (WINAPI*)(const PdfiumLibraryConfig*);
+
+using PdfiumLoadDocumentFn =
+    void* (WINAPI*)(const char*, const char*);
+
+using PdfiumGetPageCountFn = int (WINAPI*)(void*);
+using PdfiumLoadPageFn = void* (WINAPI*)(void*, int);
+using PdfiumGetPageDimensionFn = double (WINAPI*)(void*);
+using PdfiumClosePageFn = void (WINAPI*)(void*);
+using PdfiumCloseDocumentFn = void (WINAPI*)(void*);
+using PdfiumGetLastErrorFn = unsigned long (WINAPI*)();
+
+struct PdfiumApi {
+    HMODULE module = nullptr;
+    PdfiumInitLibraryWithConfigFn initLibraryWithConfig = nullptr;
+    PdfiumLoadDocumentFn loadDocument = nullptr;
+    PdfiumGetPageCountFn getPageCount = nullptr;
+    PdfiumLoadPageFn loadPage = nullptr;
+    PdfiumGetPageDimensionFn getPageWidth = nullptr;
+    PdfiumGetPageDimensionFn getPageHeight = nullptr;
+    PdfiumClosePageFn closePage = nullptr;
+    PdfiumCloseDocumentFn closeDocument = nullptr;
+    PdfiumGetLastErrorFn getLastError = nullptr;
+    bool initialized = false;
+};
+
+static PdfiumApi g_pdfium;
+static std::mutex g_pdfiumMutex;
 
 static std::string WideToUtf8(const std::wstring& value) {
     if (value.empty()) {
@@ -73,7 +114,6 @@ static bool GetDefaultPrinterName(
     DWORD& errorCode
 ) {
     DWORD size = 0;
-
     GetDefaultPrinterW(nullptr, &size);
 
     if (size == 0) {
@@ -121,11 +161,7 @@ static bool GetStringArgument(
     size_t written = 0;
 
     napi_get_value_string_utf16(
-        env,
-        value,
-        buffer.data(),
-        buffer.size(),
-        &written
+        env, value, buffer.data(), buffer.size(), &written
     );
 
     result.assign(
@@ -354,21 +390,15 @@ static HDC CreateConfiguredPrinterDC(
     HANDLE printerHandle = nullptr;
 
     if (!OpenPrinterW(
-        printerName.data(),
-        &printerHandle,
-        nullptr
+        printerName.data(), &printerHandle, nullptr
     )) {
         errorCode = GetLastError();
         return nullptr;
     }
 
     LONG devModeSize = DocumentPropertiesW(
-        nullptr,
-        printerHandle,
-        printerName.data(),
-        nullptr,
-        nullptr,
-        0
+        nullptr, printerHandle, printerName.data(),
+        nullptr, nullptr, 0
     );
 
     if (devModeSize <= 0) {
@@ -392,12 +422,8 @@ static HDC CreateConfiguredPrinterDC(
         reinterpret_cast<DEVMODEW*>(configuredBuffer.data());
 
     LONG defaultResult = DocumentPropertiesW(
-        nullptr,
-        printerHandle,
-        printerName.data(),
-        defaultMode,
-        nullptr,
-        DM_OUT_BUFFER
+        nullptr, printerHandle, printerName.data(),
+        defaultMode, nullptr, DM_OUT_BUFFER
     );
 
     if (defaultResult != IDOK) {
@@ -433,11 +459,8 @@ static HDC CreateConfiguredPrinterDC(
     }
 
     LONG validationResult = DocumentPropertiesW(
-        nullptr,
-        printerHandle,
-        printerName.data(),
-        configuredMode,
-        defaultMode,
+        nullptr, printerHandle, printerName.data(),
+        configuredMode, defaultMode,
         DM_IN_BUFFER | DM_OUT_BUFFER
     );
 
@@ -468,10 +491,8 @@ static HDC CreateConfiguredPrinterDC(
     }
 
     HDC hdc = CreateDCW(
-        L"WINSPOOL",
-        printerName.c_str(),
-        nullptr,
-        configuredMode
+        L"WINSPOOL", printerName.c_str(),
+        nullptr, configuredMode
     );
 
     if (!hdc) {
@@ -533,13 +554,8 @@ static std::vector<std::wstring> WrapLine(
         SIZE extent = {};
 
         GetTextExtentExPointW(
-            hdc,
-            line.c_str() + offset,
-            remaining,
-            maxWidth,
-            &fit,
-            nullptr,
-            &extent
+            hdc, line.c_str() + offset, remaining,
+            maxWidth, &fit, nullptr, &extent
         );
 
         if (fit <= 0) {
@@ -620,8 +636,7 @@ static bool PrintDocument(
 
     HFONT font = CreateFontW(
         -MulDiv(10, dpiY, 72),
-        0, 0, 0,
-        FW_NORMAL,
+        0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE,
         DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,
@@ -638,7 +653,6 @@ static bool PrintDocument(
     }
 
     HGDIOBJ previousFont = SelectObject(hdc, font);
-
     TEXTMETRICW metrics = {};
 
     if (!GetTextMetricsW(hdc, &metrics)) {
@@ -721,10 +735,7 @@ static bool PrintDocument(
 
             if (!line.empty() &&
                 !TextOutW(
-                    hdc,
-                    left,
-                    y,
-                    line.c_str(),
+                    hdc, left, y, line.c_str(),
                     static_cast<int>(line.size())
                 )) {
                 errorCode = GetLastError();
@@ -758,18 +769,289 @@ static bool PrintDocument(
     return success;
 }
 
+// PDFium is loaded only when inspectPdf() is called.
+// The module remains loaded for the process lifetime.
+static bool LoadPdfium(
+    const std::wstring& dllPath,
+    std::string& error
+) {
+    if (g_pdfium.initialized) {
+        return true;
+    }
+
+    if (!std::filesystem::path(dllPath).is_absolute()) {
+        error = "PDFium DLL path must be absolute.";
+        return false;
+    }
+
+    if (!g_pdfium.module) {
+        g_pdfium.module = LoadLibraryExW(
+            dllPath.c_str(),
+            nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+        );
+
+        if (!g_pdfium.module) {
+            error =
+                "Unable to load pdfium.dll. Windows error: " +
+                std::to_string(GetLastError());
+            return false;
+        }
+    }
+
+    auto getFunction = [&](const char* name) -> FARPROC {
+        FARPROC function = GetProcAddress(g_pdfium.module, name);
+
+        if (!function && error.empty()) {
+            error = std::string("PDFium export not found: ") + name;
+        }
+
+        return function;
+    };
+
+    g_pdfium.initLibraryWithConfig =
+        reinterpret_cast<PdfiumInitLibraryWithConfigFn>(
+            getFunction("FPDF_InitLibraryWithConfig")
+        );
+
+    g_pdfium.loadDocument =
+        reinterpret_cast<PdfiumLoadDocumentFn>(
+            getFunction("FPDF_LoadDocument")
+        );
+
+    g_pdfium.getPageCount =
+        reinterpret_cast<PdfiumGetPageCountFn>(
+            getFunction("FPDF_GetPageCount")
+        );
+
+    g_pdfium.loadPage =
+        reinterpret_cast<PdfiumLoadPageFn>(
+            getFunction("FPDF_LoadPage")
+        );
+
+    g_pdfium.getPageWidth =
+        reinterpret_cast<PdfiumGetPageDimensionFn>(
+            getFunction("FPDF_GetPageWidth")
+        );
+
+    g_pdfium.getPageHeight =
+        reinterpret_cast<PdfiumGetPageDimensionFn>(
+            getFunction("FPDF_GetPageHeight")
+        );
+
+    g_pdfium.closePage =
+        reinterpret_cast<PdfiumClosePageFn>(
+            getFunction("FPDF_ClosePage")
+        );
+
+    g_pdfium.closeDocument =
+        reinterpret_cast<PdfiumCloseDocumentFn>(
+            getFunction("FPDF_CloseDocument")
+        );
+
+    g_pdfium.getLastError =
+        reinterpret_cast<PdfiumGetLastErrorFn>(
+            getFunction("FPDF_GetLastError")
+        );
+
+    if (!error.empty()) {
+        return false;
+    }
+
+    PdfiumLibraryConfig config = {};
+    config.version = 2;
+
+    g_pdfium.initLibraryWithConfig(&config);
+    g_pdfium.initialized = true;
+
+    return true;
+}
+
+static napi_value InspectPdfCallback(
+    napi_env env,
+    napi_callback_info info
+) {
+    size_t argc = 2;
+    napi_value argv[2] = {};
+
+    napi_get_cb_info(
+        env, info, &argc, argv, nullptr, nullptr
+    );
+
+    if (argc != 2) {
+        napi_throw_type_error(
+            env, nullptr,
+            "inspectPdf requires pdfiumDllPath and pdfPath."
+        );
+        return nullptr;
+    }
+
+    std::wstring dllPath;
+    std::wstring pdfPath;
+
+    if (!GetStringArgument(env, argv[0], dllPath) ||
+        !GetStringArgument(env, argv[1], pdfPath)) {
+        napi_throw_type_error(
+            env, nullptr,
+            "PDFium DLL path and PDF path must be strings."
+        );
+        return nullptr;
+    }
+
+    if (!std::filesystem::path(pdfPath).is_absolute()) {
+        napi_throw_type_error(
+            env, nullptr,
+            "PDF path must be absolute."
+        );
+        return nullptr;
+    }
+
+    const DWORD attributes = GetFileAttributesW(pdfPath.c_str());
+
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        napi_throw_error(
+            env, nullptr,
+            "PDF file does not exist or is not a regular file."
+        );
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> lock(g_pdfiumMutex);
+
+    std::string loadError;
+
+    if (!LoadPdfium(dllPath, loadError)) {
+        napi_throw_error(env, nullptr, loadError.c_str());
+        return nullptr;
+    }
+
+    const std::string utf8PdfPath = WideToUtf8(pdfPath);
+
+    if (utf8PdfPath.empty()) {
+        napi_throw_error(
+            env, nullptr,
+            "Unable to convert PDF path to UTF-8."
+        );
+        return nullptr;
+    }
+
+    void* document = g_pdfium.loadDocument(
+        utf8PdfPath.c_str(), nullptr
+    );
+
+    if (!document) {
+        const unsigned long pdfiumError =
+            g_pdfium.getLastError();
+
+        const std::string message =
+            "PDFium could not open the document. PDFium error code: " +
+            std::to_string(pdfiumError);
+
+        napi_throw_error(env, nullptr, message.c_str());
+        return nullptr;
+    }
+
+    const int pageCount = g_pdfium.getPageCount(document);
+
+    if (pageCount <= 0) {
+        g_pdfium.closeDocument(document);
+
+        napi_throw_error(
+            env, nullptr,
+            "PDFium opened the document but found no pages."
+        );
+        return nullptr;
+    }
+
+    napi_value result;
+    napi_create_object(env, &result);
+
+    napi_value countValue;
+    napi_create_int32(env, pageCount, &countValue);
+    napi_set_named_property(env, result, "pageCount", countValue);
+
+    napi_value pages;
+    napi_create_array_with_length(
+        env, static_cast<size_t>(pageCount), &pages
+    );
+
+    for (int i = 0; i < pageCount; ++i) {
+        void* page = g_pdfium.loadPage(document, i);
+
+        if (!page) {
+            g_pdfium.closeDocument(document);
+
+            napi_throw_error(
+                env, nullptr,
+                "PDFium failed to load a page."
+            );
+            return nullptr;
+        }
+
+        const double width = g_pdfium.getPageWidth(page);
+        const double height = g_pdfium.getPageHeight(page);
+
+        g_pdfium.closePage(page);
+
+        if (!std::isfinite(width) ||
+            !std::isfinite(height) ||
+            width <= 0 ||
+            height <= 0) {
+            g_pdfium.closeDocument(document);
+
+            napi_throw_error(
+                env, nullptr,
+                "PDFium returned invalid page dimensions."
+            );
+            return nullptr;
+        }
+
+        napi_value pageInfo;
+        napi_create_object(env, &pageInfo);
+
+        napi_value indexValue;
+        napi_create_int32(env, i + 1, &indexValue);
+        napi_set_named_property(
+            env, pageInfo, "number", indexValue
+        );
+
+        napi_value widthValue;
+        napi_create_double(env, width, &widthValue);
+        napi_set_named_property(
+            env, pageInfo, "width", widthValue
+        );
+
+        napi_value heightValue;
+        napi_create_double(env, height, &heightValue);
+        napi_set_named_property(
+            env, pageInfo, "height", heightValue
+        );
+
+        napi_set_element(
+            env, pages, static_cast<uint32_t>(i), pageInfo
+        );
+    }
+
+    g_pdfium.closeDocument(document);
+
+    napi_set_named_property(env, result, "pages", pages);
+
+    napi_value loaded;
+    napi_get_boolean(env, true, &loaded);
+    napi_set_named_property(env, result, "loaded", loaded);
+
+    return result;
+}
+
 static napi_value GetPrinters(napi_env env, napi_callback_info) {
     DWORD needed = 0;
     DWORD returned = 0;
 
     EnumPrintersW(
         PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS,
-        nullptr,
-        2,
-        nullptr,
-        0,
-        &needed,
-        &returned
+        nullptr, 2, nullptr, 0, &needed, &returned
     );
 
     napi_value result;
@@ -783,12 +1065,8 @@ static napi_value GetPrinters(napi_env env, napi_callback_info) {
 
     if (!EnumPrintersW(
         PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS,
-        nullptr,
-        2,
-        buffer.data(),
-        needed,
-        &needed,
-        &returned
+        nullptr, 2, buffer.data(), needed,
+        &needed, &returned
     )) {
         napi_throw_error(env, nullptr, "EnumPrintersW failed");
         return nullptr;
@@ -859,10 +1137,7 @@ static napi_value PrintTextCallback(
     DWORD errorCode = 0;
 
     if (!PrintDocument(
-        text,
-        options,
-        printResult,
-        errorCode
+        text, options, printResult, errorCode
     )) {
         const std::string message =
             "Windows printing failed. Error " +
@@ -881,14 +1156,12 @@ static napi_value PrintTextCallback(
     napi_create_string_utf8(
         env, "printed", NAPI_AUTO_LENGTH, &status
     );
-
     napi_set_named_property(env, result, "status", status);
 
     napi_value pages;
     napi_create_int32(
         env, printResult.pagesPrinted, &pages
     );
-
     napi_set_named_property(
         env, result, "pagesPrinted", pages
     );
@@ -900,12 +1173,8 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_value getPrintersFunction;
 
     napi_create_function(
-        env,
-        "getPrinters",
-        NAPI_AUTO_LENGTH,
-        GetPrinters,
-        nullptr,
-        &getPrintersFunction
+        env, "getPrinters", NAPI_AUTO_LENGTH,
+        GetPrinters, nullptr, &getPrintersFunction
     );
 
     napi_set_named_property(
@@ -915,16 +1184,23 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_value printTextFunction;
 
     napi_create_function(
-        env,
-        "printText",
-        NAPI_AUTO_LENGTH,
-        PrintTextCallback,
-        nullptr,
-        &printTextFunction
+        env, "printText", NAPI_AUTO_LENGTH,
+        PrintTextCallback, nullptr, &printTextFunction
     );
 
     napi_set_named_property(
         env, exports, "printText", printTextFunction
+    );
+
+    napi_value inspectPdfFunction;
+
+    napi_create_function(
+        env, "inspectPdf", NAPI_AUTO_LENGTH,
+        InspectPdfCallback, nullptr, &inspectPdfFunction
+    );
+
+    napi_set_named_property(
+        env, exports, "inspectPdf", inspectPdfFunction
     );
 
     return exports;
