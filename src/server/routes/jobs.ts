@@ -69,6 +69,31 @@ export async function handleJobsRequest(
         return;
     }
 
+    const printMatch = pathname.match(
+        /^\/api\/v1\/jobs\/([^/]+)\/print$/
+    );
+
+    if (printMatch && request.method === 'POST') {
+        const jobId = decodeURIComponent(printMatch[1]);
+
+        try {
+            const job = await pipeline.print(jobId);
+            sendJson(response, 200, job);
+        } catch (error) {
+            const message = error instanceof Error
+                ? error.message
+                : 'Unable to print job.';
+
+            const statusCode = message.startsWith('Job not found:')
+                ? 404
+                : 409;
+
+            sendJson(response, statusCode, { error: message });
+        }
+
+        return;
+    }
+
     const match = pathname.match(/^\/api\/v1\/jobs\/([^/]+)$/);
 
     if (!match) {

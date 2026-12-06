@@ -18,7 +18,9 @@
         "WIN32_LEAN_AND_MEAN"
       ],
       "libraries": [
-        "winspool.lib"
+        "winspool.lib",
+        "comdlg32.lib",
+        "gdi32.lib"
       ],
       "conditions": [
         [

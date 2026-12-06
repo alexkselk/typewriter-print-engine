@@ -3,6 +3,7 @@ import {
     PlainTextRenderer,
     RenderedDocument
 } from '../renderers/plainTextRenderer';
+import { printText } from '../platform/windows/nativePrinter';
 
 export class PrintPipeline {
     private readonly renderer = new PlainTextRenderer();
@@ -24,6 +25,12 @@ export class PrintPipeline {
 
             if (!document) {
                 throw new Error('Job document not found.');
+            }
+
+            if (document.format !== 'text') {
+                throw new Error(
+                    `Unsupported format for Plain Text Renderer: ${document.format}`
+                );
             }
 
             this.jobManager.transition(jobId, 'rendering');
@@ -52,6 +59,47 @@ export class PrintPipeline {
             }
 
             throw error;
+        }
+    }
+
+    async print(jobId: string): Promise<PrintJob> {
+        const job = this.jobManager.get(jobId);
+
+        if (!job) {
+            throw new Error(`Job not found: ${jobId}`);
+        }
+
+        if (job.status !== 'ready') {
+            throw new Error(
+                `Job cannot be printed in state: ${job.status}`
+            );
+        }
+
+        const rendered = this.renderedDocuments.get(jobId);
+
+        if (!rendered) {
+            throw new Error('Rendered document not found.');
+        }
+
+        this.jobManager.transition(jobId, 'printing');
+
+        try {
+            const result = printText(
+                rendered.content.toString('utf8')
+            );
+
+            if (result.status === 'cancelled') {
+                return this.jobManager.transition(jobId, 'cancelled');
+            }
+
+            return this.jobManager.transition(jobId, 'completed');
+        } catch (error) {
+            return this.jobManager.transition(jobId, 'failed', {
+                code: 'PRINT_FAILED',
+                message: error instanceof Error
+                    ? error.message
+                    : 'Unknown printing error.'
+            });
         }
     }
 

@@ -10,7 +10,7 @@ export type JobStatus =
     | 'cancelled'
     | 'failed';
 
-export type DocumentFormat = 'markdown' | 'text' | 'code';
+export type DocumentFormat = 'text';
 
 export interface JobDocument {
     content: string;
@@ -66,7 +66,7 @@ const ALLOWED_TRANSITIONS: Record<JobStatus, JobStatus[]> = {
     processing: ['rendering', 'cancelled', 'failed'],
     rendering: ['ready', 'cancelled', 'failed'],
     ready: ['printing', 'cancelled', 'failed'],
-    printing: ['completed', 'failed'],
+    printing: ['completed', 'cancelled', 'failed'],
     completed: [],
     cancelled: [],
     failed: []
@@ -144,7 +144,9 @@ export class JobManager {
         }
 
         if (nextStatus === 'failed' && !error) {
-            throw new Error('An error description is required for failed jobs.');
+            throw new Error(
+                'An error description is required for failed jobs.'
+            );
         }
 
         record.job.status = nextStatus;
@@ -185,11 +187,7 @@ export class JobManager {
             throw new Error('Job document cannot be empty.');
         }
 
-        const supportedFormats: DocumentFormat[] = [
-            'markdown',
-            'text',
-            'code'
-        ];
+        const supportedFormats: DocumentFormat[] = ['text'];
 
         if (!supportedFormats.includes(input.document.format)) {
             throw new Error(
