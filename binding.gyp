@@ -1,5 +1,10 @@
-
 {
+  "variables": {
+    "enable_thin_lto%": "false",
+    "enable_lto%": "false",
+    "enable_pgo_use%": "false",
+    "enable_pgo_generate%": "false"
+  },
   "targets": [
     {
       "target_name": "typewriter_print_native",
