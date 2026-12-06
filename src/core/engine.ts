@@ -3,6 +3,7 @@ import { createHttpServer, HttpServerHandle } from '../server/httpServer';
 import { JobManager } from '../jobs/jobManager';
 import { RuntimeManager } from '../runtime/runtimeManager';
 import { ChromiumRuntime } from '../runtime/components/chromiumRuntime';
+import { PdfiumRuntime } from '../runtime/components/pdfiumRuntime';
 import { PrintPipeline } from './printPipeline';
 
 export interface EngineOptions {
@@ -26,7 +27,9 @@ export class PrintEngine {
         }
 
         this.runtimeManager = new RuntimeManager(options.runtimePath);
+
         this.runtimeManager.register(new ChromiumRuntime());
+        this.runtimeManager.register(new PdfiumRuntime());
 
         this.pipeline = new PrintPipeline(this.jobManager);
     }

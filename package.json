@@ -51,7 +51,9 @@
         "start:engine": "node out/engine.js",
         "print:test": "node out/print-file.js",
         "browser:install": "npm run compile && node out/browser/installBrowser.js",
-        "browser:remove": "npm run compile && node out/browser/removeBrowser.js"
+        "browser:remove": "npm run compile && node out/browser/removeBrowser.js",
+        "pdfium:install": "npm run compile && node out/pdfium/installPdfium.js",
+        "pdfium:remove": "npm run compile && node out/pdfium/removePdfium.js"
     },
     "devDependencies": {
         "@types/node": "^22.0.0",
@@ -61,6 +63,7 @@
         "typescript": "^5.8.0"
     },
     "dependencies": {
-        "playwright": "1.65.2"
+        "playwright": "1.65.2",
+        "tar": "7.5.24"
     }
 }
