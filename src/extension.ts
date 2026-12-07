@@ -37,9 +37,10 @@ interface RuntimeOperationResult {
 }
 
 interface PrintDocument {
-    format: 'text' | 'pdf';
+    format: 'text' | 'pdf' | 'markdown';
     content?: string;
     filePath?: string;
+    sourceDirectory?: string;
 }
 
 class EngineController {
@@ -82,9 +83,17 @@ class EngineController {
                 'engine.js'
             );
 
+            const browsersPath = path.join(
+                this.runtimePath,
+                'components'
+            );
+
             this.output.appendLine('Starting TypeWriter Print Engine...');
             this.output.appendLine(
                 `Runtime directory: ${this.runtimePath}`
+            );
+            this.output.appendLine(
+                `Playwright browsers directory: ${browsersPath}`
             );
 
             const child = spawn(process.execPath, [enginePath], {
@@ -94,7 +103,9 @@ class EngineController {
                     ...process.env,
                     ELECTRON_RUN_AS_NODE: '1',
                     TYPEWRITER_PRINT_PORT: '0',
-                    TYPEWRITER_RUNTIME_PATH: this.runtimePath
+                    TYPEWRITER_RUNTIME_PATH: this.runtimePath,
+                    PLAYWRIGHT_BROWSERS_PATH: browsersPath,
+                    PLAYWRIGHT_SKIP_BROWSER_GC: '1'
                 },
                 stdio: ['ignore', 'pipe', 'pipe']
             });
@@ -151,6 +162,8 @@ class EngineController {
                 this.output.append(
                     `[Engine error] ${data.toString('utf8')}`
                 );
+
+                this.output.show(true);
             });
 
             child.once('error', error => finish(error));
@@ -628,6 +641,33 @@ function getActivePdfUri(): vscode.Uri | undefined {
     return uri;
 }
 
+function createPrintDocument(
+    document: vscode.TextDocument,
+    content: string,
+    settings: PrintDialogResult
+): PrintDocument {
+    const isRenderedMarkdown =
+        document.languageId === 'markdown' &&
+        settings.rendererId === 'markdown-rendered';
+
+    if (!isRenderedMarkdown) {
+        return {
+            format: 'text',
+            content
+        };
+    }
+
+    const sourceDirectory = document.uri.scheme === 'file'
+        ? path.dirname(document.uri.fsPath)
+        : undefined;
+
+    return {
+        format: 'markdown',
+        content,
+        sourceDirectory
+    };
+}
+
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('TypeWriter Print');
 
@@ -652,8 +692,6 @@ export function activate(context: vscode.ExtensionContext): void {
         'typewriter-print.print',
         async () => {
             try {
-                // A custom PDF editor has no activeTextEditor.
-                // Its document URI is available from the active tab input.
                 const pdfUri = getActivePdfUri();
 
                 if (pdfUri) {
@@ -690,11 +728,14 @@ export function activate(context: vscode.ExtensionContext): void {
                     return;
                 }
 
+                const printDocument = createPrintDocument(
+                    editor.document,
+                    content,
+                    settings
+                );
+
                 await submitPrintJob(
-                    {
-                        format: 'text',
-                        content
-                    },
+                    printDocument,
                     settings
                 );
             } catch (error) {
