@@ -1,3 +1,4 @@
+
 {
     "name": "typewriter-print",
     "displayName": "TypeWriter Print",
@@ -16,7 +17,9 @@
         "onCommand:typewriter-print.print",
         "onCommand:typewriter-print.printPdf",
         "onCommand:typewriter-print.installChromium",
-        "onCommand:typewriter-print.removeChromium"
+        "onCommand:typewriter-print.removeChromium",
+        "onCommand:typewriter-print.installPdfium",
+        "onCommand:typewriter-print.removePdfium"
     ],
     "contributes": {
         "commands": [
@@ -36,6 +39,14 @@
             {
                 "command": "typewriter-print.removeChromium",
                 "title": "TypeWriter Print: Chromium Remove"
+            },
+            {
+                "command": "typewriter-print.installPdfium",
+                "title": "TypeWriter Print: PDFium Install"
+            },
+            {
+                "command": "typewriter-print.removePdfium",
+                "title": "TypeWriter Print: PDFium Remove"
             }
         ],
         "menus": {

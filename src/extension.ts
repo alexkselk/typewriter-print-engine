@@ -30,9 +30,9 @@ interface RuntimeSnapshot {
     };
 }
 
-interface RuntimeOperationResult {
+interface RuntimeOperationResult<T> {
     done: true;
-    value?: unknown;
+    value?: T;
     error?: unknown;
 }
 
@@ -42,6 +42,11 @@ interface PrintDocument {
     filePath?: string;
     sourceDirectory?: string;
 }
+
+type RuntimeProgress = vscode.Progress<{
+    message?: string;
+    increment?: number;
+}>;
 
 class EngineController {
     private child: ChildProcess | undefined;
@@ -320,6 +325,160 @@ function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Выполняет операцию и одновременно отслеживает прогресс Runtime Manager.
+ *
+ * Один механизм используется для:
+ * - ручной установки и удаления компонентов;
+ * - автоматической установки компонентов во время печати.
+ */
+async function runWithRuntimeProgress<T>(
+    title: string,
+    componentIds: string[],
+    operation: () => Promise<T>,
+    timeoutMs: number
+): Promise<T> {
+    const controller = engine;
+
+    if (!controller) {
+        throw new Error('Print Engine is not initialized.');
+    }
+
+    let operationFinished = false;
+    let operationValue: T | undefined;
+    let operationError: unknown;
+
+    const operationPromise: Promise<void> = operation().then(
+        value => {
+            operationValue = value;
+            operationFinished = true;
+        },
+        error => {
+            operationError = error;
+            operationFinished = true;
+        }
+    );
+
+    const deadline = Date.now() + timeoutMs;
+
+    let previousPercent = 0;
+    let lastMessage = '';
+    let progressReference: RuntimeProgress | undefined;
+
+    try {
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title,
+                cancellable: false
+            },
+            async progress => {
+                progressReference = progress;
+
+                if (componentIds.length === 0) {
+                    progress.report({
+                        message: 'Preparing document...'
+                    });
+                }
+
+                while (!operationFinished && Date.now() < deadline) {
+                    for (const componentId of componentIds) {
+                        if (operationFinished) {
+                            break;
+                        }
+
+                        try {
+                            const snapshot =
+                                await controller.request<RuntimeSnapshot>(
+                                    'GET',
+                                    `/api/v1/runtime/${encodeURIComponent(componentId)}`
+                                );
+
+                            const runtimeProgress = snapshot.progress;
+                            const artifact =
+                                runtimeProgress.artifact ||
+                                runtimeProgress.stage ||
+                                componentId;
+
+                            const percent = runtimeProgress.percent;
+
+                            const message = percent !== null
+                                ? `${artifact}: ${percent}%`
+                                : `${artifact}...`;
+
+                            if (message !== lastMessage) {
+                                lastMessage = message;
+
+                                if (percent !== null) {
+                                    const safePercent = Math.max(
+                                        0,
+                                        Math.min(100, percent)
+                                    );
+
+                                    const increment = Math.max(
+                                        0,
+                                        safePercent - previousPercent
+                                    );
+
+                                    previousPercent = Math.max(
+                                        previousPercent,
+                                        safePercent
+                                    );
+
+                                    progress.report({
+                                        message,
+                                        increment
+                                    });
+                                } else {
+                                    progress.report({ message });
+                                }
+                            }
+
+                            if (
+                                snapshot.status === 'failed' ||
+                                snapshot.status === 'ready' ||
+                                snapshot.status === 'not-installed'
+                            ) {
+                                // Состояние компонента отображается,
+                                // но завершение операции определяет operationPromise.
+                            }
+                        } catch (error) {
+                            controller.log(
+                                `Runtime progress polling failed for ${componentId}: ${getErrorMessage(error)}`
+                            );
+                        }
+                    }
+
+                    if (!operationFinished) {
+                        await new Promise(resolve => setTimeout(resolve, 250));
+                    }
+                }
+
+                if (!operationFinished) {
+                    throw new Error('Runtime operation timed out.');
+                }
+
+                await operationPromise;
+            }
+        );
+    } catch (error) {
+        if (!operationFinished) {
+            // Операция могла завершиться чуть позже таймаута уведомления.
+            void operationPromise;
+        }
+
+        throw error;
+    } finally {
+        progressReference = undefined;
+    }
+
+    if (operationError !== undefined) {
+        throw operationError;
+    }
+
+    return operationValue as T;
+}
+
 async function runRuntimeOperation(
     componentId: string,
     method: 'POST' | 'DELETE',
@@ -327,157 +486,32 @@ async function runRuntimeOperation(
     successMessage: string,
     timeoutMs: number
 ): Promise<void> {
-    if (!engine) {
+    const controller = engine;
+
+    if (!controller) {
         throw new Error('Print Engine is not initialized.');
     }
 
-    const endpoint =
-        `/api/v1/runtime/${encodeURIComponent(componentId)}`;
-
-    const operation: Promise<RuntimeOperationResult> =
-        engine.request<unknown>(
+    await runWithRuntimeProgress(
+        title,
+        [componentId],
+        () => controller.request<unknown>(
             method,
-            endpoint,
+            `/api/v1/runtime/${encodeURIComponent(componentId)}`,
             undefined,
             timeoutMs
-        ).then(
-            value => ({
-                done: true as const,
-                value
-            }),
-            error => ({
-                done: true as const,
-                error
-            })
-        );
+        ),
+        timeoutMs
+    );
 
-    let finishNotification: (() => void) | undefined;
-    let currentProgress:
-        vscode.Progress<{ message?: string; increment?: number }> | undefined;
+    const finalSnapshot = await controller.request<RuntimeSnapshot>(
+        'GET',
+        `/api/v1/runtime/${encodeURIComponent(componentId)}`
+    );
 
-    let currentArtifact = '';
-    let previousPercent = 0;
-
-    const closeNotification = (): void => {
-        finishNotification?.();
-        finishNotification = undefined;
-        currentProgress = undefined;
-    };
-
-    const openNotification = (
-        artifact: string,
-        percent: number | null
-    ): void => {
-        closeNotification();
-
-        currentArtifact = artifact;
-        previousPercent = 0;
-
-        let finish!: () => void;
-
-        const notificationFinished = new Promise<void>(resolve => {
-            finish = resolve;
-        });
-
-        finishNotification = finish;
-
-        void vscode.window.withProgress(
-            {
-                location: vscode.ProgressLocation.Notification,
-                title,
-                cancellable: false
-            },
-            progress => {
-                currentProgress = progress;
-
-                const initialPercent = percent ?? 0;
-
-                progress.report({
-                    message: percent !== null
-                        ? `${artifact}: ${percent}%`
-                        : artifact,
-                    increment: initialPercent
-                });
-
-                previousPercent = initialPercent;
-
-                return notificationFinished;
-            }
-        );
-    };
-
-    try {
-        while (true) {
-            const result = await Promise.race([
-                operation,
-                new Promise<null>(resolve => {
-                    setTimeout(() => resolve(null), 250);
-                })
-            ]);
-
-            if (result !== null) {
-                if (result.error !== undefined) {
-                    throw result.error;
-                }
-
-                break;
-            }
-
-            try {
-                const snapshot = await engine.request<RuntimeSnapshot>(
-                    'GET',
-                    endpoint
-                );
-
-                const current = snapshot.progress;
-                const artifact = current.artifact || current.stage;
-                const percent = current.percent;
-
-                if (artifact !== currentArtifact) {
-                    openNotification(artifact, percent);
-                    continue;
-                }
-
-                if (!currentProgress) {
-                    openNotification(artifact, percent);
-                    continue;
-                }
-
-                if (percent !== null) {
-                    const increment = Math.max(
-                        0,
-                        percent - previousPercent
-                    );
-
-                    previousPercent = percent;
-
-                    currentProgress.report({
-                        message: `${artifact}: ${percent}%`,
-                        increment
-                    });
-                } else {
-                    currentProgress.report({
-                        message: artifact
-                    });
-                }
-            } catch (error) {
-                engine.log(
-                    `Runtime progress polling failed: ${getErrorMessage(error)}`
-                );
-            }
-        }
-
-        const finalSnapshot = await engine.request<RuntimeSnapshot>(
-            'GET',
-            endpoint
-        );
-
-        engine.log(
-            `${componentId} operation finished: ${finalSnapshot.status}`
-        );
-    } finally {
-        closeNotification();
-    }
+    controller.log(
+        `${componentId} operation finished: ${finalSnapshot.status}`
+    );
 
     vscode.window.showInformationMessage(successMessage);
 }
@@ -502,22 +536,48 @@ async function removeChromium(): Promise<void> {
     );
 }
 
+async function installPdfium(): Promise<void> {
+    await runRuntimeOperation(
+        'pdfium',
+        'POST',
+        'TypeWriter Print: PDFium Install',
+        'PDFium installed',
+        10 * 60 * 1000
+    );
+}
+
+async function removePdfium(): Promise<void> {
+    await runRuntimeOperation(
+        'pdfium',
+        'DELETE',
+        'TypeWriter Print: PDFium Remove',
+        'PDFium removed',
+        60000
+    );
+}
+
 async function submitPrintJob(
     document: PrintDocument,
     settings: PrintDialogResult
 ): Promise<void> {
-    if (!engine) {
+    const controller = engine;
+
+    if (!controller) {
         throw new Error('Print Engine is not initialized.');
     }
 
-    await vscode.window.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title: 'TypeWriter Print',
-            cancellable: false
-        },
+    const requiredComponents =
+        document.format === 'pdf'
+            ? ['pdfium']
+            : document.format === 'markdown'
+                ? ['chromium']
+                : [];
+
+    await runWithRuntimeProgress(
+        'TypeWriter Print',
+        requiredComponents,
         async () => {
-            const created = await engine!.request<PrintJob>(
+            const created = await controller.request<PrintJob>(
                 'POST',
                 '/api/v1/jobs',
                 {
@@ -533,7 +593,7 @@ async function submitPrintJob(
                 }
             );
 
-            const ready = await engine!.waitForStatus(
+            const ready = await controller.waitForStatus(
                 created.id,
                 ['ready'],
                 10 * 60 * 1000
@@ -545,41 +605,55 @@ async function submitPrintJob(
                 );
             }
 
-            await engine!.request<PrintJob>(
-                'POST',
-                `/api/v1/jobs/${encodeURIComponent(created.id)}/print`,
-                {}
-            );
-
-            const result = await engine!.waitForStatus(
-                created.id,
-                ['completed', 'cancelled'],
-                10 * 60 * 1000
-            );
-
-            if (result.status === 'cancelled') {
-                vscode.window.showWarningMessage(
-                    'Printing was cancelled.'
+            return created;
+        },
+        10 * 60 * 1000
+    ).then(async created => {
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: 'TypeWriter Print: Sending to printer',
+                cancellable: false
+            },
+            async () => {
+                await controller.request<PrintJob>(
+                    'POST',
+                    `/api/v1/jobs/${encodeURIComponent(created.id)}/print`,
+                    {}
                 );
-                return;
-            }
 
-            vscode.window.showInformationMessage(
-                'TypeWriter Print: document sent to printer.'
-            );
-        }
-    );
+                const result = await controller.waitForStatus(
+                    created.id,
+                    ['completed', 'cancelled'],
+                    10 * 60 * 1000
+                );
+
+                if (result.status === 'cancelled') {
+                    vscode.window.showWarningMessage(
+                        'Printing was cancelled.'
+                    );
+                    return;
+                }
+
+                vscode.window.showInformationMessage(
+                    'TypeWriter Print: document sent to printer.'
+                );
+            }
+        );
+    });
 }
 
 async function getPrintSettings(
     fileName: string,
     languageId: string
 ): Promise<PrintDialogResult | undefined> {
-    if (!engine) {
+    const controller = engine;
+
+    if (!controller) {
         throw new Error('Print Engine is not initialized.');
     }
 
-    const printerResponse = await engine.request<PrinterResponse>(
+    const printerResponse = await controller.request<PrinterResponse>(
         'GET',
         '/api/v1/printers'
     );
@@ -821,11 +895,47 @@ export function activate(context: vscode.ExtensionContext): void {
         }
     );
 
+    const installPdfiumCommand = vscode.commands.registerCommand(
+        'typewriter-print.installPdfium',
+        async () => {
+            try {
+                await installPdfium();
+            } catch (error) {
+                const message = getErrorMessage(error);
+
+                output.appendLine(`PDFium installation failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
+        }
+    );
+
+    const removePdfiumCommand = vscode.commands.registerCommand(
+        'typewriter-print.removePdfium',
+        async () => {
+            try {
+                await removePdfium();
+            } catch (error) {
+                const message = getErrorMessage(error);
+
+                output.appendLine(`PDFium removal failed: ${message}`);
+
+                vscode.window.showErrorMessage(
+                    `TypeWriter Print: ${message}`
+                );
+            }
+        }
+    );
+
     context.subscriptions.push(
         printCommand,
         printPdfCommand,
         installChromiumCommand,
-        removeChromiumCommand
+        removeChromiumCommand,
+        installPdfiumCommand,
+        removePdfiumCommand
     );
 
     void engine.start().catch(error => {

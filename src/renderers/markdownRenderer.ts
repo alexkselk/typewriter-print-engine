@@ -154,16 +154,34 @@ export class MarkdownRenderer {
             return marker;
         };
 
-        // Защищаем fenced code blocks до обработки формул.
+        // Fenced code blocks are converted directly to HTML.
+        // Their contents are not passed through the Markdown parser again.
         preparedSource = preparedSource.replace(
-            /(^|\n)(```|~~~)[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g,
-            value => {
-                const marker = protectCode(value, true);
-                return `\n${marker}\n`;
+            /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g,
+            (
+                _match,
+                prefix: string,
+                _fence: string,
+                info: string,
+                code: string
+            ) => {
+                const language = info.trim().split(/\s+/, 1)[0] ?? '';
+
+                const languageClass = language
+                    ? ` class="language-${this.escapeHtml(language)}"`
+                    : '';
+
+                // The newline before the closing fence is part of the code block.
+                const codeHtml =
+                    `<pre><code${languageClass}>` +
+                    `${this.escapeHtml(`${code}\n`)}` +
+                    '</code></pre>';
+
+                return `${prefix}${protectCode(codeHtml, true)}`;
             }
         );
 
-        // Защищаем inline code.
+        // Protect inline code before processing formulas.
         preparedSource = preparedSource.replace(
             /(`+)([\s\S]*?)\1/g,
             value => protectCode(value, false)
@@ -189,7 +207,10 @@ export class MarkdownRenderer {
                     trust: false
                 });
             } catch {
-                rendered = `<span class="math-error">${this.escapeHtml(expression)}</span>`;
+                rendered =
+                    `<span class="math-error">` +
+                    `${this.escapeHtml(expression)}` +
+                    '</span>';
             }
 
             mathParts.push({
@@ -202,7 +223,7 @@ export class MarkdownRenderer {
             return marker;
         };
 
-        // Блочные формулы.
+        // Display formulas.
         preparedSource = preparedSource.replace(
             /\$\$([\s\S]+?)\$\$/g,
             (_match, expression: string) =>
@@ -215,7 +236,7 @@ export class MarkdownRenderer {
                 protectMath(expression, true)
         );
 
-        // Строчные формулы.
+        // Inline formulas.
         preparedSource = preparedSource.replace(
             /\\\((.+?)\\\)/g,
             (_match, expression: string) =>
@@ -233,7 +254,7 @@ export class MarkdownRenderer {
             breaks: false
         });
 
-        // Возвращаем HTML формул.
+        // Restore rendered formulas.
         for (const part of mathParts) {
             renderedMarkdown = renderedMarkdown.replaceAll(
                 part.marker,
@@ -241,10 +262,11 @@ export class MarkdownRenderer {
             );
         }
 
-        // Возвращаем кодовые фрагменты уже в обработанном виде.
+        // Restore code blocks and inline code.
+        // Block code is already HTML and must not be parsed again.
         for (const part of protectedParts) {
             const renderedCode = part.block
-                ? await marked.parse(part.source)
+                ? part.source
                 : await marked.parseInline(part.source);
 
             renderedMarkdown = renderedMarkdown.replaceAll(
@@ -418,7 +440,9 @@ th {
 
 pre {
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    overflow-wrap: normal;
+    word-break: normal;
+    tab-size: 4;
     padding: 10px 12px;
     margin: 0.8em 0 1em;
     border: 1px solid #dddddd;
@@ -429,6 +453,17 @@ pre {
     line-height: 1.4;
     page-break-inside: avoid;
     break-inside: avoid;
+}
+
+pre code {
+    display: block;
+    white-space: inherit;
+    overflow-wrap: inherit;
+    word-break: inherit;
+    tab-size: inherit;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
 }
 
 code {
