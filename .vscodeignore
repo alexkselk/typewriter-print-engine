@@ -4,8 +4,10 @@
 src/**
 native/**
 doc/**
+scripts/**
 build/**
-node_modules/**
+.dev-runtime/**
+testBoiler/**
 *.txt
 
 !out/**
