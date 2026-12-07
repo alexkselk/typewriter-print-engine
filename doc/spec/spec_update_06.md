@@ -1,5 +1,13 @@
 # Specification Update 06 — On-Demand Chromium Management
 
+> **Статус:** Superseded.
+>
+> Первоначальная архитектура BrowserManager заменена общей архитектурой Runtime Manager.
+> Актуальная спецификация: `spec_update_07_runtime_manager.md`.
+>
+> Требования к Chromium, которые не противоречат Update 07, остаются действующими.
+
+
 ## 1. Назначение
 
 Добавить в TypeWriter Print механизм управления Chromium, который позволяет использовать браузер для рендеринга документов в PDF, не включая его в обязательные зависимости расширения.
